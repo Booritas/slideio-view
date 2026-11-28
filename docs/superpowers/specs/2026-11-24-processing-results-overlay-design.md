@@ -411,7 +411,7 @@ would be asked again on every reopen **(author's call)**.
 - No suite creates a `QApplication`, so drawing, clicking and the tab are
   manual checks (§9).
 
-## 9. Manual checks — group AN
+## 9. Manual checks — group AQ
 
 Against a workspace from `examples/tissue_detection.py` (2 tissue regions with
 hundreds of holes) and a nuclei workspace of at least 50 000 objects:

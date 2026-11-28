@@ -327,7 +327,7 @@ public:
 - Create: `src/ui/include/slideio/viewer/ui/ResultsPanel.h`, `src/ui/src/ResultsPanel.cpp`, `src/ui/include/slideio/viewer/ui/ResultsPanelText.h`, `src/ui/src/ResultsPanelText.cpp`
 - Modify: `src/ui/src/MainWindow.cpp`, `src/ui/CMakeLists.txt`, `tests/CMakeLists.txt`
 - Test: `tests/ui/ResultsPanelTextTest.cpp`
-- Modify: `CLAUDE.md` (a short "Processing results" paragraph under the architecture, and the manual check group AN of spec §9 listed where the other groups are indexed)
+- Modify: `CLAUDE.md` (a short "Processing results" paragraph under the architecture, and the manual check group AQ of spec §9 listed where the other groups are indexed)
 
 **Interfaces:**
 - Consumes: everything above; `infra::ProcessorWorkspaceSource::open`, `infra::QSettingsResultsSettingsStore`.
@@ -338,5 +338,5 @@ public:
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement** the text helpers, the panel and the MainWindow wiring; the poster is `[this](auto task){ QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection); }`; `setOnChanged` updates the panel and calls `viewportWidget->update()`.
 - [ ] **Step 4: Run** all suites — PASS; then build and launch the app, attach the workspace from `slideio-processor-python/examples/tissue_detection.py` on `JP2K-33003-1.svs`, and confirm the two tissue regions draw with their holes.
-- [ ] **Step 5: Update `CLAUDE.md`** and list spec §9's checks as group AN for the owner to run.
+- [ ] **Step 5: Update `CLAUDE.md`** and list spec §9's checks as group AQ for the owner to run.
 - [ ] **Step 6: Commit** `feat(ui): Results tab and Open Processing Results`
