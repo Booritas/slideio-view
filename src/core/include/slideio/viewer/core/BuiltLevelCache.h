@@ -18,7 +18,8 @@ namespace slideio::viewer::core
 // does not move with a submodule commit, so this is what invalidates entries
 // whose pixels a new build would compute differently.
 // 2: extern/slideio moved to 43d1d380 (GDAL pyramidal TIFFs, concurrent reads).
-constexpr int kBuiltLevelCacheFormatVersion = 2;
+// 3: extern/slideio moved to c56bd092 (StainSeparation transformation).
+constexpr int kBuiltLevelCacheFormatVersion = 3;
 constexpr int64_t kCacheTemporaryMaxAgeSeconds = 86400;
 
 /// Everything that decides whether a stored build may stand in for a fresh one.
