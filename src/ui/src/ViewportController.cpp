@@ -91,6 +91,14 @@ void ViewportController::fitToSlide()
     requestVisibleTiles();
 }
 
+void ViewportController::setView(double centerX, double centerY, double scale)
+{
+    m_viewport.setCenterX(centerX);
+    m_viewport.setCenterY(centerY);
+    m_viewport.setScale(std::max(kMinScale, std::min(kMaxScale, scale)));
+    requestVisibleTiles();
+}
+
 void ViewportController::showRect(const core::RectF& target, double marginFraction)
 {
     m_viewport.fitToRect(target, marginFraction);

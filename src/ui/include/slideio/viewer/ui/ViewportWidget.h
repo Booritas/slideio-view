@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slideio/viewer/core/Calibration.h"
+#include "slideio/viewer/core/StainRendition.h"
 #include "slideio/viewer/core/TileKey.h"
 #include "slideio/viewer/core/Types.h"
 #include "slideio/viewer/ui/AnnotationInteraction.h"
@@ -158,7 +159,25 @@ public:
     // without the user reopening the file by hand. A no-op when nothing is
     // open. Goes through the ordinary open path, so the openOpId guard still
     // decides which of several in-flight opens wins.
+    //
+    // A scene reopen keeps the stain request and puts the view (centre, scale,
+    // Z and T) back where it was instead of re-fitting; it is the one open
+    // besides setStainRendition that keeps the request. Reopening an
+    // associated image keeps neither: an associated image never has one.
     void reopenCurrentScene();
+
+    // Reopens the current scene stain-separated as `rendition`, computed from
+    // the RGB of `inputMode` (spec 2026-11-30 section 6.2), keeping the view,
+    // the annotations and the undo history. StainPreset::None returns to RGB.
+    // A no-op when no scene is open, when an associated image is showing, or
+    // when the request equals the current one. Every other open -- another
+    // file, another scene, an associated image -- resets the request to RGB.
+    void setStainRendition(core::StainRendition rendition, core::ColorMode inputMode);
+
+    // What the next and the current scene open asked for. Not necessarily what
+    // is shown: SlideIO may refuse it, and slideInfo().stainRendition is the
+    // effective rendition.
+    [[nodiscard]] core::StainRequest stainRequest() const;
 
     // Switches which rendition of the open slide is read and displayed.
     // A no-op when no slide is open.
