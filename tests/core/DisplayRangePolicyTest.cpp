@@ -152,3 +152,77 @@ TEST_CASE("a channel is drawn at its own range once set or detected", "[core][Di
     channel.displayRange.autoDetected = true;
     CHECK(channelDisplayRange(channel, slide) == std::pair<double, double>{100.0, 150.0});
 }
+
+namespace
+{
+
+SlideInfo stainSlide(StainPreset preset, double min, double max)
+{
+    SlideInfo info = detectedSlide(false, 2, DataType::Float32);
+    info.stainRendition.preset = preset;
+    info.displayRange = DisplayRange{min, max, true};
+    for (auto& channel : info.channels) {
+        channel.displayRange = DisplayRange{min, max, true};
+        channel.autoDisplayRange = DisplayRange{min, max, true};
+    }
+    return info;
+}
+
+} // namespace
+
+TEST_CASE("applyStainDisplayRanges clamps a negative minimum to zero", "[DisplayRangePolicy][stain]")
+{
+    SlideInfo info = stainSlide(StainPreset::HE, -0.3, 1.5);
+    applyStainDisplayRanges(info);
+
+    CHECK(info.displayRange.displayMin == 0.0);
+    CHECK(info.displayRange.displayMax == 1.5);
+    CHECK(info.displayRange.autoDetected);
+    for (const auto& channel : info.channels) {
+        CHECK(channel.displayRange.displayMin == 0.0);
+        CHECK(channel.displayRange.displayMax == 1.5);
+        CHECK(channel.displayRange.autoDetected);
+        CHECK(channel.autoDisplayRange.displayMin == 0.0);
+        CHECK(channel.autoDisplayRange.displayMax == 1.5);
+        CHECK(channel.autoDisplayRange.autoDetected);
+    }
+}
+
+TEST_CASE("applyStainDisplayRanges leaves a positive minimum alone", "[DisplayRangePolicy][stain]")
+{
+    SlideInfo info = stainSlide(StainPreset::HDAB, 0.2, 1.5);
+    applyStainDisplayRanges(info);
+
+    CHECK(info.displayRange.displayMin == 0.2);
+    for (const auto& channel : info.channels) {
+        CHECK(channel.displayRange.displayMin == 0.2);
+        CHECK(channel.autoDisplayRange.displayMin == 0.2);
+    }
+}
+
+TEST_CASE("applyStainDisplayRanges does nothing for an RGB slide", "[DisplayRangePolicy][stain]")
+{
+    SlideInfo info = stainSlide(StainPreset::None, -0.3, 1.5);
+    applyStainDisplayRanges(info);
+
+    CHECK(info.displayRange.displayMin == -0.3);
+    for (const auto& channel : info.channels) {
+        CHECK(channel.displayRange.displayMin == -0.3);
+        CHECK(channel.autoDisplayRange.displayMin == -0.3);
+    }
+}
+
+TEST_CASE("applyStainDisplayRanges keeps an all-negative range visible", "[DisplayRangePolicy][stain]")
+{
+    SlideInfo info = stainSlide(StainPreset::HED, -0.4, -0.1);
+    applyStainDisplayRanges(info);
+
+    CHECK(info.displayRange.displayMin == -0.4);
+    CHECK(info.displayRange.displayMax == -0.1);
+    for (const auto& channel : info.channels) {
+        CHECK(channel.displayRange.displayMin == -0.4);
+        CHECK(channel.displayRange.displayMax == -0.1);
+        CHECK(channel.autoDisplayRange.displayMin == -0.4);
+        CHECK(channel.autoDisplayRange.displayMax == -0.1);
+    }
+}
