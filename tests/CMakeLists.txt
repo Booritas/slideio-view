@@ -10,6 +10,7 @@ add_executable(slideio-viewer-core-tests
     core/TileSamplingTest.cpp
     core/ColorProfileInfoTest.cpp
     core/ColorManagementTest.cpp
+    core/StainRenditionTest.cpp
     core/SlideIdTest.cpp
     core/ColorProfileOverrideTest.cpp
     core/AnnotationGeometryTest.cpp
