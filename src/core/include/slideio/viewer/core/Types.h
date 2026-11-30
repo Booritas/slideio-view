@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "slideio/viewer/core/Metadata.h"
+#include "slideio/viewer/core/StainRendition.h"
 
 namespace slideio::viewer::core
 {
@@ -349,6 +350,14 @@ struct SlideInfo
     // directions: it is false for 16-bit RGB brightfield, which ColorManagement
     // supports, and this hint is what separates 3x8-bit fluorescence from brightfield.
     bool fluorescenceHint = false;
+    // Stain-separation view. stainRendition is the EFFECTIVE rendition (None when not shown); when it is
+    // not None, numChannels/channelDataType/channels describe the separated output and the file* fields
+    // keep what the file itself holds.
+    StainRendition stainRendition;
+    ColorMode stainInputMode = ColorMode::Raw;
+    int fileNumChannels = 0;
+    DataType fileChannelDataType = DataType::None;
+    std::string stainUnavailableDetail;
     MetadataNode slideMetadata;   // populated from slideio::Slide::getMetadata()
     MetadataNode sceneMetadata;   // populated from slideio::Scene::getMetadata()
     MetadataNode channelMetadata; // populated from slideio::Scene::getChannelAttributes()

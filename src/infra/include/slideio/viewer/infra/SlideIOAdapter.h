@@ -3,6 +3,7 @@
 #include "slideio/viewer/core/ColorProfileOverride.h"
 #include "slideio/viewer/core/ISlideSource.h"
 #include "slideio/viewer/core/LevelUnreliableRegistry.h"
+#include "slideio/viewer/core/StainRendition.h"
 #include "slideio/viewer/core/Types.h"
 
 #include <atomic>
@@ -40,9 +41,16 @@ public:
     // is being overridden, and says which of those two it is: a default stands
     // in only for a slide that embeds nothing, while a per-slide override
     // displaces whatever the slide embeds. Empty bytes mean neither is set.
+    // `stain` asks for the scene to be shown stain-separated, computed from the
+    // RGB of the given colour mode. The open is then for that mode: colorMode()
+    // starts at it and the other mode is never served. A request that cannot
+    // be met opens the RGB scene and says why in stainUnavailableDetail. The
+    // associated-image constructor takes no request: an aux image is never
+    // stain-separated.
     explicit SlideIOAdapter(const std::string& filePath, int sceneIndex = 0,
                              const std::string& driverId = "",
-                             core::SuppliedColorProfile supplied = {});
+                             core::SuppliedColorProfile supplied = {},
+                             core::StainRequest stain = {});
     SlideIOAdapter(const std::string& filePath, const std::string& auxImageName,
                    const std::string& driverId = "",
                    core::SuppliedColorProfile supplied = {});
@@ -102,12 +110,22 @@ private:
 
     // The scene that serves a given colour mode: the colour-managed scene when
     // Managed is asked for and one was built at open, otherwise the raw scene.
+    // A stain view's stain scene serves every mode.
     const std::shared_ptr<::slideio::Scene>& sceneForMode(core::ColorMode mode) const;
 
     // The scene of whichever mode the adapter is currently set to, for queries
     // that carry no mode of their own (activeColorProfileInfo). Pixel reads
     // always name their mode and go through sceneForMode().
     const std::shared_ptr<::slideio::Scene>& activeScene() const;
+
+    // Builds m_stainScene for a non-None request and rewrites the channel
+    // description in m_slideInfo to match it; on any refusal leaves the RGB
+    // description and records why. Runs after the managed scene is built.
+    void buildStainScene(const core::StainRequest& stain, const core::SuppliedColorProfile& supplied);
+
+    // True when reads through m_stainScene pass through the colour transform,
+    // i.e. it was built on the managed input.
+    bool stainBuiltOnManaged() const;
 
     std::string m_filePath;
     std::shared_ptr<::slideio::Slide> m_slide;
@@ -116,6 +134,11 @@ private:
     // underlying CVScene and its read serialisation mutex, so this is a second
     // Scene object, not a second reader or file handle.
     std::shared_ptr<::slideio::Scene> m_managedScene;
+    // Built at open for a stain request, from the origin with the stain step
+    // alone (Raw input) or with the colour-management step first (Managed
+    // input); null otherwise. When set it serves every read whatever mode a key
+    // names, because SlideInfo describes its channels and no other scene's.
+    std::shared_ptr<::slideio::Scene> m_stainScene;
     // Set in the constructor with m_managedScene; "" when there is none.
     std::string m_boundProfileFingerprint;
     std::atomic<core::ColorMode> m_colorMode{core::ColorMode::Raw};

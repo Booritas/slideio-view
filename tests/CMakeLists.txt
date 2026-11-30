@@ -10,6 +10,7 @@ add_executable(slideio-viewer-core-tests
     core/TileSamplingTest.cpp
     core/ColorProfileInfoTest.cpp
     core/ColorManagementTest.cpp
+    core/StainRenditionTest.cpp
     core/SlideIdTest.cpp
     core/ColorProfileOverrideTest.cpp
     core/AnnotationGeometryTest.cpp
@@ -75,6 +76,7 @@ add_executable(slideio-viewer-infra-tests
     infra/LruTileCacheTest.cpp
     infra/TileLoadSchedulerTest.cpp
     infra/ColorManagedAdapterTest.cpp
+    infra/StainSeparationAdapterTest.cpp
     infra/QSettingsColorProfileOverrideStoreTest.cpp
     infra/QSettingsCalibrationOverrideStoreTest.cpp
     infra/QSettingsResultsSettingsStoreTest.cpp
@@ -105,6 +107,7 @@ add_executable(slideio-viewer-ui-tests
     ui/AnnotationMeasurementExportTest.cpp
     ui/TextAnnotationLayoutTest.cpp
     ui/CalibrationPolicyTest.cpp
+    ui/StainSeparationPolicyTest.cpp
     ui/MeasurementLabelTest.cpp
     ui/OverviewRenderingTest.cpp
     ui/LayersPanelPolicyTest.cpp

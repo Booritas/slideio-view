@@ -9,16 +9,21 @@
 #include <slideio/core/slideio_enums.hpp>
 #include <slideio/transformer/transformer.hpp>
 #include <slideio/transformer/colormanagementwrap.hpp>
+#include <slideio/transformer/stainpreset.hpp>
+#include <slideio/transformer/stainseparationwrap.hpp>
 
 #include "slideio/viewer/core/BuiltLevelCache.h"
 #include "slideio/viewer/core/ColorManagement.h"
+#include "slideio/viewer/core/StainSeparation.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -373,6 +378,60 @@ const char* renderingIntentName(::slideio::RenderingIntent intent)
     return "UnknownIntent";
 }
 
+/// Whether the supplied bytes, rather than the slide's own profile, are what the
+/// managed transform binds to.
+bool usesSuppliedProfile(const slideio::viewer::core::SlideInfo& info,
+                         const slideio::viewer::core::SuppliedColorProfile& supplied)
+{
+    return !supplied.bytes.empty() && (supplied.isSlideOverride || !info.colorProfileInfo.present);
+}
+
+/// The colour-management step, configured once for both scenes that use it: the
+/// managed scene and the managed-input stain chain. Two copies of this would be
+/// two renditions the user is told are the same. Throws what SlideIO throws.
+::slideio::ColorManagementWrap makeManagedWrap(const slideio::viewer::core::SuppliedColorProfile& supplied,
+                                               bool useSupplied)
+{
+    ::slideio::ColorManagementWrap cm;
+    // The intent is left at the library's default; managedRenditionTag()
+    // reads that same default.
+    cm.setTarget(kManagedTarget);
+    // Fail, not AssumeSRGB. The gate in buildManagedScene guarantees only that
+    // bytes are present -- embedded, or supplied bytes whose header was
+    // validated when the user picked them. Supplied bytes that have since been
+    // truncated or replaced are re-read unvalidated at every startup, so
+    // SlideIO may discard the override as absence and throw at bind; that
+    // surfaces as BindFailed. Fail turns both that and a gate bug into a
+    // visible failure at open rather than an identity transform claiming to be
+    // colour-managed.
+    cm.setMissingProfilePolicy(::slideio::MissingProfilePolicy::Fail);
+    // A default stands in only for a slide that embeds nothing: displacing an
+    // embedded profile is not what a default means. A per-slide override is the
+    // opposite case -- the user is saying this slide's own profile is the wrong
+    // one -- so it displaces, which is what setSourceProfileOverride has always
+    // been able to do.
+    if (useSupplied) {
+        cm.setSourceProfileOverride(::slideio::ColorProfile(supplied.bytes));
+    }
+    return cm;
+}
+
+::slideio::StainPreset toSlideioPreset(slideio::viewer::core::StainPreset preset)
+{
+    using P = slideio::viewer::core::StainPreset;
+    switch (preset) {
+    case P::HE:
+        return ::slideio::StainPreset::HE;
+    case P::HDAB:
+        return ::slideio::StainPreset::HDAB;
+    case P::HED:
+        return ::slideio::StainPreset::HED;
+    case P::None:
+        break;
+    }
+    throw std::logic_error("SlideIOAdapter: no SlideIO preset for StainPreset::None");
+}
+
 /// outFingerprint names the profile bytes the managed scene is bound to -- the
 /// supplied ones when they are used, else the slide's embedded ones -- and is
 /// left empty when no managed scene is built or the bytes cannot be read.
@@ -399,29 +458,9 @@ slideio::viewer::core::ColorManagementAvailability buildManagedScene(
         return core::ColorManagementAvailability::NoProfile;
     }
 
-    const bool useSupplied = haveBytes && (supplied.isSlideOverride || !info.colorProfileInfo.present);
+    const bool useSupplied = usesSuppliedProfile(info, supplied);
     try {
-        ::slideio::ColorManagementWrap cm;
-        // The intent is left at the library's default; managedRenditionTag()
-        // reads that same default.
-        cm.setTarget(kManagedTarget);
-        // Fail, not AssumeSRGB. The gate above guarantees only that bytes are
-        // present -- embedded, or supplied bytes whose header was validated
-        // when the user picked them. Supplied bytes that have since been
-        // truncated or replaced are re-read unvalidated at every startup, so
-        // SlideIO may discard the override as absence and throw here; that
-        // surfaces as BindFailed. Fail turns both that and a gate bug into a
-        // visible failure at open rather than an identity transform claiming
-        // to be colour-managed.
-        cm.setMissingProfilePolicy(::slideio::MissingProfilePolicy::Fail);
-        // A default stands in only for a slide that embeds nothing: displacing
-        // an embedded profile is not what a default means. A per-slide
-        // override is the opposite case -- the user is saying this slide's own
-        // profile is the wrong one -- so it displaces, which is what
-        // setSourceProfileOverride has always been able to do.
-        if (useSupplied) {
-            cm.setSourceProfileOverride(::slideio::ColorProfile(supplied.bytes));
-        }
+        ::slideio::ColorManagementWrap cm = makeManagedWrap(supplied, useSupplied);
         outManagedScene = ::slideio::transformScene(scene, cm);
     } catch (const std::exception& ex) {
         outDetail = ex.what();
@@ -638,7 +677,8 @@ std::string slideioLibraryVersion()
 
 SlideIOAdapter::SlideIOAdapter(const std::string& filePath, int sceneIndex,
                                const std::string& driverId,
-                               core::SuppliedColorProfile supplied)
+                               core::SuppliedColorProfile supplied,
+                               core::StainRequest stain)
     : m_filePath(filePath)
 {
     spdlog::info("SlideIOAdapter: opening slide '{}', scene {}, driver '{}'",
@@ -696,6 +736,10 @@ SlideIOAdapter::SlideIOAdapter(const std::string& filePath, int sceneIndex,
     }
     m_slideInfo.numZSlices = m_scene->getNumZSlices();
     m_slideInfo.numTFrames = m_scene->getNumTFrames();
+    // What the file holds, kept whatever is shown: a stain view rewrites
+    // numChannels and channelDataType, and Slide Properties still describes the file.
+    m_slideInfo.fileNumChannels = m_slideInfo.numChannels;
+    m_slideInfo.fileChannelDataType = m_slideInfo.channelDataType;
 
     // Read per-channel info (names, data types, default colors)
     m_slideInfo.channels.resize(static_cast<size_t>(m_slideInfo.numChannels));
@@ -857,6 +901,9 @@ SlideIOAdapter::SlideIOAdapter(const std::string& filePath, int sceneIndex,
         spdlog::warn("SlideIOAdapter: getMetadata failed: {}", ex.what());
     }
     m_slideInfo.channelMetadata = buildChannelMetadataNode(*m_scene, m_slideInfo.channels);
+    // Last, so everything above -- colour management, metadata, the channel
+    // metadata labelled with the file's own channel names -- describes the file.
+    buildStainScene(stain, supplied);
 
     spdlog::info("SlideIOAdapter: opened slide {}x{}, {} channels, {} levels, Z={}, T={}",
                  m_slideInfo.width, m_slideInfo.height, m_slideInfo.numChannels,
@@ -925,6 +972,9 @@ SlideIOAdapter::SlideIOAdapter(const std::string& filePath, const std::string& a
     }
     m_slideInfo.numZSlices = m_scene->getNumZSlices();
     m_slideInfo.numTFrames = m_scene->getNumTFrames();
+    // An aux image is never stain-separated, so these always equal the above.
+    m_slideInfo.fileNumChannels = m_slideInfo.numChannels;
+    m_slideInfo.fileChannelDataType = m_slideInfo.channelDataType;
 
     // Read per-channel info (names, data types, default colors)
     m_slideInfo.channels.resize(static_cast<size_t>(m_slideInfo.numChannels));
@@ -1236,7 +1286,12 @@ core::TileData SlideIOAdapter::readTile(const core::TileKey& key)
     // Compared against the pointer sceneForMode actually returned, so this stays
     // true to the selection above even if the mode is Managed but no managed
     // scene was built and the read fell back to the origin.
-    const bool throughManagedScene = (m_managedScene != nullptr) && (scene == m_managedScene);
+    // A stain scene reads through the base it was built on, so it shares that
+    // base's ledger: managed when it was built on the managed input. Only one of
+    // the two is ever read in a stain view, so nothing else shares it.
+    const bool throughManagedScene = (m_stainScene != nullptr && scene == m_stainScene)
+        ? stainBuiltOnManaged()
+        : (m_managedScene != nullptr) && (scene == m_managedScene);
 
     int level = key.level();
     int col = key.column();
@@ -1421,6 +1476,15 @@ core::TileData SlideIOAdapter::readTile(const core::TileKey& key)
 
 void SlideIOAdapter::setColorMode(core::ColorMode mode)
 {
+    // A stain view is opened for one colour mode and has no scene for the other:
+    // switching would describe one rendition and serve another. The UI reopens
+    // instead, so a call here is a programming error.
+    if (m_stainScene && mode != m_slideInfo.stainInputMode) {
+        assert(false && "SlideIOAdapter::setColorMode: a stain view cannot change colour mode");
+        spdlog::warn("SlideIOAdapter: colour mode change ignored; this stain view was opened for {} input",
+                     m_slideInfo.stainInputMode == core::ColorMode::Managed ? "managed" : "raw");
+        return;
+    }
     m_colorMode.store(mode, std::memory_order_relaxed);
 }
 
@@ -1474,7 +1538,93 @@ std::string SlideIOAdapter::managedRenditionTag()
 
 const std::shared_ptr<::slideio::Scene>& SlideIOAdapter::sceneForMode(core::ColorMode mode) const
 {
+    // A stain scene serves every mode: SlideInfo describes its channels, so a
+    // read through any other scene would return buffers that do not match it.
+    if (m_stainScene) {
+        return m_stainScene;
+    }
     return (mode == core::ColorMode::Managed && m_managedScene) ? m_managedScene : m_scene;
+}
+
+bool SlideIOAdapter::stainBuiltOnManaged() const
+{
+    return m_stainScene != nullptr && m_slideInfo.stainInputMode == core::ColorMode::Managed;
+}
+
+void SlideIOAdapter::buildStainScene(const core::StainRequest& stain, const core::SuppliedColorProfile& supplied)
+{
+    if (stain.rendition.preset == core::StainPreset::None) {
+        return;
+    }
+    if (!core::stainSeparationApplies(m_slideInfo.numChannels, m_slideInfo.channelDataType,
+                                      m_slideInfo.fluorescenceHint, false)) {
+        m_slideInfo.stainUnavailableDetail = "Stain separation needs an 8- or 16-bit RGB brightfield scene";
+        spdlog::info("SlideIOAdapter: stain separation not applicable to this scene ({} channels); showing RGB",
+                     m_slideInfo.numChannels);
+        return;
+    }
+
+    const core::StainRendition effective = core::effectiveRendition(stain.rendition);
+    // Managed input needs the managed scene; without it the stain is computed
+    // from the raw pixels and the view says so through stainInputMode.
+    const bool onManaged = stain.inputMode == core::ColorMode::Managed && m_managedScene != nullptr;
+
+    std::shared_ptr<::slideio::Scene> stainScene;
+    std::vector<core::ChannelInfo> channels;
+    try {
+        ::slideio::StainSeparationWrap sep;
+        sep.setPreset(toSlideioPreset(effective.preset));
+        sep.setResidual(effective.residual);
+        sep.setBackground(0);  // auto: the white level of the input's bit depth
+
+        // Built from the origin with the whole chain, never by transforming the
+        // managed scene: that is the composition SlideIO tests.
+        std::list<std::shared_ptr<::slideio::TransformationWrapper>> chain;
+        if (onManaged) {
+            chain.push_back(std::make_shared<::slideio::ColorManagementWrap>(
+                makeManagedWrap(supplied, usesSuppliedProfile(m_slideInfo, supplied))));
+        }
+        chain.push_back(std::make_shared<::slideio::StainSeparationWrap>(sep));
+        stainScene = ::slideio::transformSceneEx(m_scene, chain);
+        if (!stainScene) {
+            throw std::runtime_error("SlideIO returned no stain-separated scene");
+        }
+
+        const int numChannels = stainScene->getNumChannels();
+        if (numChannels <= 0) {
+            throw std::runtime_error("the stain-separated scene has no channels");
+        }
+        channels.resize(static_cast<size_t>(numChannels));
+        for (int ch = 0; ch < numChannels; ++ch) {
+            auto& info = channels[static_cast<size_t>(ch)];
+            info.name = stainScene->getChannelName(ch);
+            info.dataType = convertSlideIODataType(stainScene->getChannelDataType(ch));
+            info.visible = true;
+            core::assignStainChannelColor(info, ch);
+        }
+    } catch (const std::exception& ex) {
+        m_slideInfo.stainUnavailableDetail = ex.what();
+        spdlog::info("SlideIOAdapter: stain separation unavailable: {}", ex.what());
+        return;
+    }
+
+    m_stainScene = std::move(stainScene);
+    m_slideInfo.numChannels = static_cast<int>(channels.size());
+    m_slideInfo.channelDataType = channels.front().dataType;
+    m_slideInfo.channels = std::move(channels);
+    // Stains are amounts drawn additively on black, not transmitted light.
+    m_slideInfo.isBrightfield = false;
+    m_slideInfo.stainRendition = effective;
+    m_slideInfo.stainInputMode = onManaged ? core::ColorMode::Managed : core::ColorMode::Raw;
+    m_colorMode.store(m_slideInfo.stainInputMode, std::memory_order_relaxed);
+
+    spdlog::info("SlideIOAdapter: stain-separated view '{}' from {} input, {} channels",
+                 core::stainRenditionTag(effective), onManaged ? "managed" : "raw", m_slideInfo.numChannels);
+    for (int ch = 0; ch < m_slideInfo.numChannels; ++ch) {
+        const auto& info = m_slideInfo.channels[static_cast<size_t>(ch)];
+        spdlog::info("  stain channel {}: name='{}' color=({:.2f},{:.2f},{:.2f})",
+                     ch, info.name, info.colorR, info.colorG, info.colorB);
+    }
 }
 
 const std::shared_ptr<::slideio::Scene>& SlideIOAdapter::activeScene() const
@@ -1488,6 +1638,12 @@ const std::shared_ptr<::slideio::Scene>& SlideIOAdapter::activeScene() const
     //
     // Relaxed is sufficient: nothing here is ordered against other state, and a
     // query that straddles a toggle may legitimately describe either scene.
+    //
+    // A stain view's colour profile is that of the RGB it was computed from,
+    // which is what the Color Management item describes on a stain view too.
+    if (m_stainScene) {
+        return stainBuiltOnManaged() ? m_managedScene : m_scene;
+    }
     return sceneForMode(m_colorMode.load(std::memory_order_relaxed));
 }
 

@@ -163,7 +163,7 @@ void SlidePropertiesPanel::setSlideInfo(const core::SlideInfo& info)
     addRow(m_impl->tree, QStringLiteral("Driver"),
            info.driverId.empty() ? QStringLiteral("—")
                                  : QString::fromStdString(info.driverId));
-    addRow(m_impl->tree, QStringLiteral("Pixel type"), dataTypeName(info.channelDataType));
+    addRow(m_impl->tree, QStringLiteral("Pixel type"), dataTypeName(info.fileChannelDataType));
 
     QString magText = (info.magnification > 0.0)
         ? QStringLiteral("%1×").arg(formatDouble(info.magnification, 1))
@@ -193,7 +193,7 @@ void SlidePropertiesPanel::setSlideInfo(const core::SlideInfo& info)
     }
 
     addRow(m_impl->tree, QStringLiteral("Channels"),
-           QString::number(info.numChannels));
+           QString::number(info.fileNumChannels));
     addRow(m_impl->tree, QStringLiteral("Z-slices"),
            QString::number(info.numZSlices));
     addRow(m_impl->tree, QStringLiteral("Time frames"),
@@ -207,10 +207,10 @@ void SlidePropertiesPanel::setSlideInfo(const core::SlideInfo& info)
     const qint64 uncompressed =
           static_cast<qint64>(info.width)
         * static_cast<qint64>(info.height)
-        * static_cast<qint64>(std::max(1, info.numChannels))
+        * static_cast<qint64>(std::max(1, info.fileNumChannels))
         * static_cast<qint64>(std::max(1, info.numZSlices))
         * static_cast<qint64>(std::max(1, info.numTFrames))
-        * static_cast<qint64>(core::dataTypeSize(info.channelDataType));
+        * static_cast<qint64>(core::dataTypeSize(info.fileChannelDataType));
     addRow(m_impl->tree, QStringLiteral("Uncompressed size"), formatBytes(uncompressed));
 
     addRow(m_impl->tree, QStringLiteral("Pyramid levels"),
