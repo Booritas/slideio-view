@@ -125,33 +125,18 @@ constexpr auto kColorManagementKey = "view/colorManagement";
 constexpr auto kStainPresetKey = "view/stainPreset";
 constexpr auto kStainResidualKey = "view/stainResidual";
 
-/// The remembered preset as stored; anything unknown reads as none, which the
-/// toggle turns into H&E.
-slideio::viewer::core::StainPreset stainPresetFromSetting(const QString& value)
+/// The remembered preset, stored as the int of core::StainPreset. Anything
+/// outside HE..HED -- None, an unknown number, a non-int -- reads as None,
+/// which the toggle turns into H&E.
+slideio::viewer::core::StainPreset stainPresetFromSetting(const QVariant& value)
 {
     using slideio::viewer::core::StainPreset;
-    if (value == QStringLiteral("HE")) {
-        return StainPreset::HE;
+    bool ok = false;
+    const int stored = value.toInt(&ok);
+    if (!ok || stored < static_cast<int>(StainPreset::HE) || stored > static_cast<int>(StainPreset::HED)) {
+        return StainPreset::None;
     }
-    if (value == QStringLiteral("HDAB")) {
-        return StainPreset::HDAB;
-    }
-    if (value == QStringLiteral("HED")) {
-        return StainPreset::HED;
-    }
-    return StainPreset::None;
-}
-
-QString stainPresetSetting(slideio::viewer::core::StainPreset preset)
-{
-    using slideio::viewer::core::StainPreset;
-    switch (preset) {
-    case StainPreset::HE: return QStringLiteral("HE");
-    case StainPreset::HDAB: return QStringLiteral("HDAB");
-    case StainPreset::HED: return QStringLiteral("HED");
-    case StainPreset::None: break;
-    }
-    return QString();
+    return static_cast<StainPreset>(stored);
 }
 
 // What these two actions do, held in one place because the slide-opened handler
@@ -639,7 +624,7 @@ struct MainWindow::Impl
 
         {
             QSettings settings;
-            lastStainPreset = stainPresetFromSetting(settings.value(kStainPresetKey).toString());
+            lastStainPreset = stainPresetFromSetting(settings.value(kStainPresetKey));
             lastStainResidual = settings.value(kStainResidualKey, false).toBool();
         }
         stainPresetGroup = new QActionGroup(owner);
@@ -1104,7 +1089,7 @@ struct MainWindow::Impl
             if (preset != core::StainPreset::None) {
                 lastStainPreset = preset;
                 QSettings settings;
-                settings.setValue(kStainPresetKey, stainPresetSetting(preset));
+                settings.setValue(kStainPresetKey, static_cast<int>(preset));
             }
             requestStain(core::StainRendition{preset, stainResidualAction->isChecked()}, stainRequestInputMode());
         });
