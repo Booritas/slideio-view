@@ -25,6 +25,7 @@
 #include "slideio/viewer/core/Histogram.h"
 #include "slideio/viewer/core/ISlideSource.h"
 #include "slideio/viewer/core/ITileCache.h"
+#include "slideio/viewer/core/StainSeparation.h"
 #include "slideio/viewer/core/LevelRaster.h"
 #include "slideio/viewer/core/TileData.h"
 #include "slideio/viewer/core/TileKey.h"
@@ -1254,6 +1255,8 @@ void attachBuiltLevelStore(slideio::viewer::infra::BuiltPyramidSource& built,
         identity.managedProfileFingerprint = adapter.boundColorProfileFingerprint();
     }
     identity.slideioVersion = infra::slideioLibraryVersion();
+    // The EFFECTIVE rendition: a refused request built RGB levels and keys them as RGB.
+    identity.stainTag = core::stainRenditionTag(info.stainRendition);
 
     core::BuiltLevelCacheDescription description;
     description.path = filePath;
@@ -1285,7 +1288,8 @@ SceneOpenResult openSceneSync(const std::string& filePath, int sceneIndex,
                               const std::string& sceneName,
                               std::shared_ptr<slideio::viewer::core::IBuiltLevelStore> store,
                               std::function<void(QString)> statusCallback = {},
-                              slideio::viewer::core::SuppliedColorProfile supplied = {})
+                              slideio::viewer::core::SuppliedColorProfile supplied = {},
+                              slideio::viewer::core::StainRequest stain = {})
 {
     namespace core = slideio::viewer::core;
     namespace infra = slideio::viewer::infra;
@@ -1299,7 +1303,11 @@ SceneOpenResult openSceneSync(const std::string& filePath, int sceneIndex,
         // a result discarded as stale is destroyed with no thread to join.
         // Associated images (openAuxImageSync) are never wrapped.
         // Kept in a local so the cache identity can ask it for its bound profile.
-        auto adapter = std::make_shared<infra::SlideIOAdapter>(filePath, sceneIndex, driverId, std::move(supplied));
+        // Constructed already in the stain request's input mode: a stain
+        // scene's ranges, histograms and overview must be measured on the
+        // rendition the view will draw (spec 2026-11-30 section 6.2).
+        auto adapter = std::make_shared<infra::SlideIOAdapter>(filePath, sceneIndex, driverId,
+                                                               std::move(supplied), stain);
         auto built = std::make_shared<infra::BuiltPyramidSource>(adapter);
         r.slideSource = built;
         {
@@ -1320,6 +1328,9 @@ SceneOpenResult openSceneSync(const std::string& filePath, int sceneIndex,
         } catch (const std::exception& ex) {
             spdlog::warn("openSceneSync: thumbnail/coarse-cache pass failed: {}", ex.what());
         }
+        // A detected negative minimum on a stain channel is off-plane noise
+        // (spec 2026-11-30 section 6.6). Does nothing outside a stain view.
+        core::applyStainDisplayRanges(r.slideInfo);
 
         attachBuiltLevelStore(*built, *adapter, std::move(store), filePath, sceneIndex, slideId, sceneName,
                               r.slideInfo, !r.thumbnail.isNull());
@@ -1491,6 +1502,38 @@ struct ViewportWidget::Impl
 
     // What is currently displayed, so reopenCurrentScene can rebuild it.
     int currentSceneIndex = 0;
+
+    // The stain rendition scene opens ask for (spec 2026-11-30 section 6.4).
+    // Captured by value into each scene open's worker. Only a reopen of the
+    // same scene keeps it: reopenCurrentScene and setStainRendition set
+    // keepStainForNextOpen, openScene consumes the flag and resets the request
+    // when it was not set, and openSlide and openAuxImage always reset it --
+    // the one place the "every other open returns to RGB" rule lives.
+    core::StainRequest stainRequest;
+    bool keepStainForNextOpen = false;
+
+    // Where the view was before a reopen of the same scene, so the reopened
+    // scene comes back where the user was looking instead of re-fitted (spec
+    // 2026-11-30 section 6.5). Set only alongside keepStainForNextOpen, reset
+    // by every open that does not keep it, and consumed by every install --
+    // success or failure -- so it can never reach an unrelated open.
+    struct ViewRestore
+    {
+        double centerX = 0.0;
+        double centerY = 0.0;
+        double scale = 1.0;
+        int zSlice = 0;
+        int tFrame = 0;
+    };
+    std::optional<ViewRestore> viewRestore;
+
+    /// Every open that is not a reopen of the same scene: RGB, re-fitted.
+    void resetStainAndView()
+    {
+        stainRequest = {};
+        keepStainForNextOpen = false;
+        viewRestore.reset();
+    }
 
     // Non-owning; null until MainWindow injects it.
     app::AnnotationPersistenceService* persistence = nullptr;
@@ -2376,6 +2419,8 @@ void ViewportWidget::openSlide(const std::string& filePath, const std::string& d
 {
     // A different slide: its annotations are not the ones the stack refers to.
     m_impl->preserveUndoContext = false;
+    // ...and it opens in RGB, framed whole (spec 2026-11-30 section 6.4).
+    m_impl->resetStainAndView();
     closeSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
@@ -2440,7 +2485,8 @@ void ViewportWidget::openSlide(const std::string& filePath, const std::string& d
 
         const std::string sceneName = sceneNameAt(scenes, 0);
         SceneOpenResult result =
-            openSceneSync(filePath, 0, driverId, slideId, sceneName, store, statusCallback, supplied);
+            openSceneSync(filePath, 0, driverId, slideId, sceneName, store, statusCallback, supplied,
+                          core::StainRequest{});
         result.scenes = std::move(scenes);
         result.auxImages = std::move(auxImages);
         result.colorProfileProblem = std::move(problem);
@@ -2670,6 +2716,15 @@ void ViewportWidget::openScene(const std::string& filePath, int sceneIndex,
     // Set before closeSlide(), which is what empties the model and so what the
     // undo stack's listener reacts to.
     m_impl->preserveUndoContext = (undoContext == UndoContext::Preserve);
+    // Consumed here, so the flag describes this open only. Anything other than
+    // a reopen of the same scene -- another scene, another file -- returns to
+    // RGB and re-fits (spec 2026-11-30 section 6.4).
+    if (m_impl->keepStainForNextOpen) {
+        m_impl->keepStainForNextOpen = false;
+    } else {
+        m_impl->resetStainAndView();
+    }
+    const core::StainRequest stain = m_impl->stainRequest;
     closeSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
@@ -2691,7 +2746,7 @@ void ViewportWidget::openScene(const std::string& filePath, int sceneIndex,
 
     ColorProfilePolicy policy = m_impl->colorProfilePolicy;
     std::thread([this, opId, filePath, sceneIndex, driverId, statusCallback,
-                 policy, scenesForIdentity, store = m_impl->builtLevelStore]() {
+                 policy, scenesForIdentity, stain, store = m_impl->builtLevelStore]() {
         const std::optional<uint64_t> contentSize = slideContentSize(filePath);
         if (!contentSize) {
             spdlog::debug("openScene: could not size '{}'; slide will not be identified", filePath);
@@ -2712,7 +2767,7 @@ void ViewportWidget::openScene(const std::string& filePath, int sceneIndex,
             : core::computeSlideId(scenesForResolve, contentSize.value_or(0));
         const std::string sceneName = sceneNameAt(scenesForIdentity, sceneIndex);
         SceneOpenResult result = openSceneSync(filePath, sceneIndex, driverId, slideId, sceneName,
-                                               store, statusCallback, supplied);
+                                               store, statusCallback, supplied, stain);
         result.colorProfileProblem = std::move(problem);
         result.slideId = std::move(slideId);
         QMetaObject::invokeMethod(this,
@@ -2802,6 +2857,8 @@ void ViewportWidget::openAuxImage(const std::string& filePath, const std::string
     // this open would restore scene annotations into a model that is not
     // showing them.
     m_impl->preserveUndoContext = false;
+    // Nor a stain rendition, and it is framed whole: it is a different image.
+    m_impl->resetStainAndView();
     closeSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
@@ -2876,6 +2933,8 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
         emit loadingFinished();
         // Nothing was reloaded, so there is no context left to preserve.
         m_impl->preserveUndoContext = false;
+        // Nor a view to restore: the next open must not inherit it.
+        m_impl->viewRestore.reset();
         return;
     }
 
@@ -2926,16 +2985,36 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
     m_impl->controller = std::make_unique<ViewportController>(
         m_impl->pyramid, m_impl->tileCache, nullptr);
     m_impl->controller->setSlide(m_impl->slideInfo, *m_impl->pyramid);
+    // A stain open is constructed in its request's input mode (spec 2026-11-30
+    // section 6.2), so the controller's tile keys start in the mode the source
+    // serves. Raw for every other open, which is what it was before.
+    m_impl->controller->setColorMode(m_impl->slideSource->colorMode());
+    // Consumed by this install whatever it holds, so a restore can never
+    // outlive the open it was taken for.
+    const std::optional<Impl::ViewRestore> restore = std::exchange(m_impl->viewRestore, std::nullopt);
     if (width() > 0 && height() > 0) {
         m_impl->controller->resize(width(), height());
+    }
+    if (restore) {
+        // A reopen of the same scene: back where the user was looking (spec
+        // 2026-11-30 section 6.5), whatever the widget's size.
+        m_impl->controller->setView(restore->centerX, restore->centerY, restore->scale);
+    } else if (width() > 0 && height() > 0) {
         m_impl->controller->fitToSlide();
     }
-    // Default to the middle slice for Z-stacks. Z=0 is often blank in
-    // fluorescence stacks (out-of-focus top slice), so opening there would
-    // show a black viewport even when the data is correct.
-    m_impl->currentZSlice = m_impl->slideInfo.numZSlices > 1
-        ? m_impl->slideInfo.numZSlices / 2 : 0;
-    m_impl->currentTFrame = 0;
+    if (restore) {
+        // The same scene, so the same Z and T counts; clamped all the same,
+        // since an out-of-range slice reads nothing.
+        m_impl->currentZSlice = std::clamp(restore->zSlice, 0, std::max(0, m_impl->slideInfo.numZSlices - 1));
+        m_impl->currentTFrame = std::clamp(restore->tFrame, 0, std::max(0, m_impl->slideInfo.numTFrames - 1));
+    } else {
+        // Default to the middle slice for Z-stacks. Z=0 is often blank in
+        // fluorescence stacks (out-of-focus top slice), so opening there would
+        // show a black viewport even when the data is correct.
+        m_impl->currentZSlice = m_impl->slideInfo.numZSlices > 1
+            ? m_impl->slideInfo.numZSlices / 2 : 0;
+        m_impl->currentTFrame = 0;
+    }
     m_impl->controller->setZT(m_impl->currentZSlice, m_impl->currentTFrame);
     m_impl->controller->setScheduler(m_impl->scheduler);
     {
@@ -3263,14 +3342,59 @@ void ViewportWidget::reopenCurrentScene()
     const int sceneIndex = m_impl->currentSceneIndex;
 
     if (!auxName.empty()) {
+        // An associated image never has a stain request, and openAuxImage
+        // resets it; it is re-framed whole like any other associated-image open.
         openAuxImage(filePath, auxName, driverId);
     } else {
+        // The same scene, so the same stain rendition and the same view (spec
+        // 2026-11-30 sections 6.4 and 6.5). Taken before openScene, whose
+        // closeSlide() destroys the controller they are read from.
+        m_impl->keepStainForNextOpen = true;
+        if (m_impl->controller) {
+            const core::Viewport& view = m_impl->controller->viewport();
+            m_impl->viewRestore = Impl::ViewRestore{view.centerX(), view.centerY(), view.scale(),
+                                                    m_impl->currentZSlice, m_impl->currentTFrame};
+        } else {
+            m_impl->viewRestore.reset();
+        }
         // The same scene, reloaded: the annotations come back under the same
         // ids in the same order, so every step on the undo stack still refers
         // to something real. Throwing that away would mean a colour-profile
         // change silently costs the user their history.
         openScene(filePath, sceneIndex, driverId, UndoContext::Preserve);
     }
+}
+
+void ViewportWidget::setStainRendition(core::StainRendition rendition, core::ColorMode inputMode)
+{
+    // A stain view is of a scene: nothing to separate with no slide open (or
+    // one still loading), and an associated image is never separated.
+    if (!m_impl->slideOpen || m_impl->currentFilePath.empty() || !m_impl->currentAuxImageName.empty()) {
+        return;
+    }
+    // Compared as the adapter will build them: a residual flag the preset
+    // cannot carry changes nothing, nor does the input mode of an RGB request
+    // (an RGB open always starts in Raw), and a reopen for nothing costs the
+    // user a reload.
+    const core::StainRequest& current = m_impl->stainRequest;
+    const core::StainRendition wanted = core::effectiveRendition(rendition);
+    if (wanted == core::effectiveRendition(current.rendition)
+        && (wanted.preset == core::StainPreset::None || inputMode == current.inputMode)) {
+        return;
+    }
+    spdlog::info("ViewportWidget::setStainRendition: '{}' from {} input (was '{}')",
+                 core::stainRenditionTag(rendition),
+                 inputMode == core::ColorMode::Managed ? "managed" : "raw",
+                 core::stainRenditionTag(current.rendition));
+    m_impl->stainRequest = core::StainRequest{rendition, inputMode};
+    // Keeps the new request, captures the view and goes through closeSlide(),
+    // which flushes the annotations before anything is reset.
+    reopenCurrentScene();
+}
+
+core::StainRequest ViewportWidget::stainRequest() const
+{
+    return m_impl->stainRequest;
 }
 
 void ViewportWidget::setPersistenceService(app::AnnotationPersistenceService* service)
