@@ -71,6 +71,7 @@ add_executable(slideio-viewer-infra-tests
     infra/LruTileCacheTest.cpp
     infra/TileLoadSchedulerTest.cpp
     infra/ColorManagedAdapterTest.cpp
+    infra/StainSeparationAdapterTest.cpp
     infra/QSettingsColorProfileOverrideStoreTest.cpp
     infra/QSettingsCalibrationOverrideStoreTest.cpp
     infra/QSettingsAnnotationCategoryStoreTest.cpp
