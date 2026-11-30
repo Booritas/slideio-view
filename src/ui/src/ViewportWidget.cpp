@@ -2960,6 +2960,10 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
     m_impl->tileCache = std::move(result.tileCache);
     m_impl->pyramid = std::move(result.pyramid);
     m_impl->slideInfo = std::move(result.slideInfo);
+    // The stored request becomes what was actually installed: a rendition
+    // SlideIO refused comes back as None, and a request left asking for it
+    // would make the next identical request a no-op over an RGB view.
+    m_impl->stainRequest = core::StainRequest{m_impl->slideInfo.stainRendition, m_impl->slideInfo.stainInputMode};
     m_impl->openTimeOverview = !result.thumbnail.isNull();
     if (!result.scenes.empty()) {
         m_impl->slideInfo.scenes = std::move(result.scenes);

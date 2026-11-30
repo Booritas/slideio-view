@@ -25,6 +25,10 @@ public:
     void setLoading(bool loading);
     void setColorManaged(bool managed);
 
+    /// "Stains: H&E" and the like while a stain-separated view is shown, so it
+    /// cannot be mistaken for the real colours. Empty hides it.
+    void setStainMode(const QString& text);
+
     /// Shows a permanent indicator while annotations cannot be edited, with
     /// `reason` as its tooltip. Mirrors the drawing tools' enabled state, which
     /// on its own communicates nothing: a disabled menu item is rendered
@@ -46,6 +50,7 @@ private:
     QLabel* m_annotationsLabel;
     QLabel* m_layerLabel = nullptr;
     QLabel* m_colorLabel;
+    QLabel* m_stainLabel = nullptr;
     QProgressBar* m_loadingIndicator;
 };
 

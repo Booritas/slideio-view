@@ -62,6 +62,10 @@ void StatusBarManager::setup(QStatusBar* statusBar)
     m_colorLabel->setVisible(false);
     m_statusBar->addPermanentWidget(m_colorLabel);
 
+    m_stainLabel = new QLabel(QString(), m_statusBar);
+    m_stainLabel->setVisible(false);
+    m_statusBar->addPermanentWidget(m_stainLabel);
+
     m_loadingIndicator = new QProgressBar(m_statusBar);
     m_loadingIndicator->setMaximumWidth(100);
     m_loadingIndicator->setMaximumHeight(16);
@@ -118,6 +122,15 @@ void StatusBarManager::setColorManaged(bool managed)
     }
     m_colorLabel->setText(managed ? QStringLiteral("sRGB") : QString());
     m_colorLabel->setVisible(managed);
+}
+
+void StatusBarManager::setStainMode(const QString& text)
+{
+    if (m_stainLabel == nullptr) {
+        return;
+    }
+    m_stainLabel->setText(text);
+    m_stainLabel->setVisible(!text.isEmpty());
 }
 
 void StatusBarManager::setAnnotationsBlocked(bool blocked, const QString& reason)
