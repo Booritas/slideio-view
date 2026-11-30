@@ -376,13 +376,30 @@ view.** In every stain view of a slide that has an open-time overview (all of
 minimap's background is tinted — blue-violet in H&E, pink-red in H&E-DAB, a
 pale pink wash in H-DAB + residual — while the main view's background is
 black. §6.6 says the clamp exists to stop exactly that, and §6.8 says the
-minimap uses the same channel settings as the view. Cause, read from the
-code and not yet confirmed by a fix: `openSceneSync` renders the open-time
-thumbnail inside `readCoarseLevelAndBuildThumbnail`, and only afterwards calls
-`core::applyStainDisplayRanges`, so the thumbnail is mapped through the
-unclamped, negative detected minimums. A built overview (`onBuiltLevelsComplete`)
-is rendered later from the clamped `slideInfo` and should not have this. Not
-fixed in this round; left for the owner to decide.
+minimap uses the same channel settings as the view. Cause, confirmed in the
+code: `openSceneSync` rendered the open-time thumbnail inside
+`readCoarseLevelAndBuildThumbnail` (its `OverviewRenderer` is built from the
+detected ranges) and only afterwards called `core::applyStainDisplayRanges`,
+so the thumbnail was mapped through the unclamped, negative detected minimums.
+A built overview (`onBuiltLevelsComplete`) is rendered later from the clamped
+`slideInfo` and never had this.
+
+**Fixed 2026-11-30.** `readCoarseLevelAndBuildThumbnail` now applies the clamp
+in a stain view after the Auto snapshot and before it builds the renderer, and
+its local slide-wide fallback range follows the clamped one; the call in
+`openSceneSync` stays as an idempotent repeat for a pass that throws after
+detecting a range. RGB and fluorescence opens are untouched (the new block is
+guarded on a stain preset). A ui test (`a stain overview rendered after the
+clamp has a black background`) pins that a zero amount renders lit through the
+unclamped range and black through the clamped one; the ordering inside the
+open pass itself is reachable from no suite. Observed on the installed build:
+`JP2K-33003-1.svs`, Ctrl+Shift+S to H&E + residual, log
+`final channel 0 min=0 ...` for all three channels (raw minimums -0.593,
+-0.123, -0.065). The minimap background outside the viewport rectangle
+measured RGB (8,5,7), the main view's background 3-17 per component; the only
+tint left on the minimap is the viewport rectangle's own 12% red fill, which
+covered the whole minimap at fit-to-window (measured (37,4,6) there) and is
+why the check was repeated zoomed in.
 
 **Also seen, not a stain-view regression as far as can be told:** the minimap
 does not follow a channel visibility change (AP2) — it is the image rendered

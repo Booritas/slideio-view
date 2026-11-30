@@ -1106,6 +1106,21 @@ void readCoarseLevelAndBuildThumbnail(slideio::viewer::core::ISlideSource& slide
         globalMax = slideInfo.displayRange.displayMax;
     }
 
+    // A negative detected minimum on a stain channel is off-plane noise and is
+    // raised to 0 (spec 2026-11-30 section 6.6). It is applied here, ahead of
+    // the thumbnail, so the minimap is mapped through the range the view draws
+    // with (section 6.8) -- rendered before the clamp, its background was lit
+    // in every stain colour while the view's was black. After the Auto
+    // snapshot, which the clamp covers too. globalMin/Max follow a detected
+    // range because the renderer falls back to them. Nothing outside a stain view.
+    if (slideInfo.stainRendition.preset != core::StainPreset::None) {
+        core::applyStainDisplayRanges(slideInfo);
+        if (slideInfo.displayRange.autoDetected) {
+            globalMin = slideInfo.displayRange.displayMin;
+            globalMax = slideInfo.displayRange.displayMax;
+        }
+    }
+
     // Final ranges, after both passes
     spdlog::info("autodetect: final slide-wide: min={} max={} autoDetected={}",
                  slideInfo.displayRange.displayMin,
@@ -1329,7 +1344,9 @@ SceneOpenResult openSceneSync(const std::string& filePath, int sceneIndex,
             spdlog::warn("openSceneSync: thumbnail/coarse-cache pass failed: {}", ex.what());
         }
         // A detected negative minimum on a stain channel is off-plane noise
-        // (spec 2026-11-30 section 6.6). Does nothing outside a stain view.
+        // (spec 2026-11-30 section 6.6). The pass above already applied it
+        // ahead of its thumbnail; this repeat is idempotent and covers a pass
+        // that threw after detecting a range. Does nothing outside a stain view.
         core::applyStainDisplayRanges(r.slideInfo);
 
         attachBuiltLevelStore(*built, *adapter, std::move(store), filePath, sceneIndex, slideId, sceneName,
