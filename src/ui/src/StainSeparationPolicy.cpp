@@ -67,4 +67,17 @@ std::string stainChannelsCaption(StainRendition r)
     return std::string("Stain separation \xE2\x80\x94 ") + core::stainPresetDisplayName(r.preset);
 }
 
+SlideRectBackground slideRectBackground(int numChannels, bool isBrightfield, StainPreset stainPreset)
+{
+    if (stainPreset != StainPreset::None)
+    {
+        return SlideRectBackground::Black;
+    }
+    if (numChannels < 3)
+    {
+        return SlideRectBackground::Chrome;
+    }
+    return isBrightfield ? SlideRectBackground::White : SlideRectBackground::Black;
+}
+
 } // namespace slideio::viewer::ui
