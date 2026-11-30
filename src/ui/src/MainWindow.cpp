@@ -481,6 +481,15 @@ struct MainWindow::Impl
         target->setChecked(true);
     }
 
+    /// The residual tick shows whether a residual channel is DRAWN, like the
+    /// preset tick. The preference is lastStainResidual, and that is what a
+    /// preset choice asks for. Not a user action, so nothing is written.
+    void checkStainResidualAction(bool drawn)
+    {
+        const QSignalBlocker blocker(stainResidualAction);
+        stainResidualAction->setChecked(drawn);
+    }
+
     [[nodiscard]] core::StainPreset checkedStainPreset() const
     {
         const QAction* checked = stainPresetGroup->checkedAction();
@@ -515,6 +524,7 @@ struct MainWindow::Impl
     void applyClosedStainState()
     {
         checkStainPresetAction(core::StainPreset::None);
+        checkStainResidualAction(false);
         applyStainMenuState(stainMenuState(false, false, false, core::StainPreset::None));
         statusBarManager->setStainMode(QString());
         channelMixerPanel->setCaption(QString());
@@ -533,6 +543,7 @@ struct MainWindow::Impl
         const core::SlideInfo& info = viewportWidget->slideInfo();
         const core::StainRendition shown = info.stainRendition;
         checkStainPresetAction(shown.preset);
+        checkStainResidualAction(shown.residual);
         const bool auxShown = viewportWidget->isAuxImageShown();
         const bool applies = core::stainSeparationApplies(info.fileNumChannels, info.fileChannelDataType,
                                                           info.fluorescenceHint, auxShown);
@@ -1091,7 +1102,7 @@ struct MainWindow::Impl
                 QSettings settings;
                 settings.setValue(kStainPresetKey, static_cast<int>(preset));
             }
-            requestStain(core::StainRendition{preset, stainResidualAction->isChecked()}, stainRequestInputMode());
+            requestStain(core::StainRendition{preset, lastStainResidual}, stainRequestInputMode());
         });
         QObject::connect(stainResidualAction, &QAction::triggered, owner, [this](bool checked) {
             lastStainResidual = checked;
@@ -1683,6 +1694,13 @@ struct MainWindow::Impl
             [this](int sceneIndex) {
                 auto filePath = viewportWidget->currentFilePath();
                 if (filePath.empty()) return;
+                // The scene already on screen: nothing to open. Opening it
+                // anyway would return to RGB and re-fit, because only a
+                // reopen keeps the stain rendition and the view.
+                if (viewportWidget->isSlideOpen() && !viewportWidget->isAuxImageShown()
+                    && sceneIndex == viewportWidget->currentSceneIndex()) {
+                    return;
+                }
 
                 viewportWidget->openScene(filePath, sceneIndex);
                 sceneThumbnailPanel->setActiveScene(sceneIndex, false);

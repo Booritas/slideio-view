@@ -2444,7 +2444,7 @@ void ViewportWidget::openSlide(const std::string& filePath, const std::string& d
     m_impl->preserveUndoContext = false;
     // ...and it opens in RGB, framed whole (spec 2026-11-30 section 6.4).
     m_impl->resetStainAndView();
-    closeSlide();
+    releaseSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
     // This is where the file itself is opened, so this is where the driver the
@@ -2748,7 +2748,7 @@ void ViewportWidget::openScene(const std::string& filePath, int sceneIndex,
         m_impl->resetStainAndView();
     }
     const core::StainRequest stain = m_impl->stainRequest;
-    closeSlide();
+    releaseSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
     m_impl->currentSceneIndex = sceneIndex;
@@ -2801,6 +2801,15 @@ void ViewportWidget::openScene(const std::string& filePath, int sceneIndex,
 }
 
 void ViewportWidget::closeSlide()
+{
+    // An explicit close: nothing is drawn afterwards, so no stain request or
+    // view may survive it. The opens call releaseSlide() directly, because a
+    // reopen has already decided what to keep by then.
+    m_impl->resetStainAndView();
+    releaseSlide();
+}
+
+void ViewportWidget::releaseSlide()
 {
     // Before the flush below, because a listener's whole job here is to get an
     // edit into the model while there is still something to flush it with.
@@ -2882,7 +2891,7 @@ void ViewportWidget::openAuxImage(const std::string& filePath, const std::string
     m_impl->preserveUndoContext = false;
     // Nor a stain rendition, and it is framed whole: it is a different image.
     m_impl->resetStainAndView();
-    closeSlide();
+    releaseSlide();
     m_impl->currentFilePath = filePath;
     m_impl->currentDriverId = driverId;
     m_impl->currentAuxImageName = auxImageName;
@@ -2956,8 +2965,10 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
         emit loadingFinished();
         // Nothing was reloaded, so there is no context left to preserve.
         m_impl->preserveUndoContext = false;
-        // Nor a view to restore: the next open must not inherit it.
-        m_impl->viewRestore.reset();
+        // Nor a view to restore or a stain request: nothing is drawn, so the
+        // stored request must not claim a stain view, and the next open must
+        // not inherit either.
+        m_impl->resetStainAndView();
         return;
     }
 
