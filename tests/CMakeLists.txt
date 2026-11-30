@@ -95,6 +95,7 @@ add_executable(slideio-viewer-ui-tests
     ui/AnnotationMeasurementExportTest.cpp
     ui/TextAnnotationLayoutTest.cpp
     ui/CalibrationPolicyTest.cpp
+    ui/StainSeparationPolicyTest.cpp
     ui/MeasurementLabelTest.cpp
     ui/OverviewRenderingTest.cpp
     ui/LayersPanelPolicyTest.cpp
