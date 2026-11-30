@@ -46,6 +46,30 @@ void adoptSlideRangeForSingleChannel(SlideInfo& info)
     info.channels.front().displayRange = info.displayRange;
 }
 
+namespace
+{
+
+void clampNegativeMinimum(DisplayRange& range)
+{
+    if (range.displayMax > 0.0 && range.displayMin < 0.0) {
+        range.displayMin = 0.0;
+    }
+}
+
+} // namespace
+
+void applyStainDisplayRanges(SlideInfo& info)
+{
+    if (info.stainRendition.preset == StainPreset::None) {
+        return;
+    }
+    clampNegativeMinimum(info.displayRange);
+    for (auto& channel : info.channels) {
+        clampNegativeMinimum(channel.displayRange);
+        clampNegativeMinimum(channel.autoDisplayRange);
+    }
+}
+
 std::pair<double, double> channelDisplayRange(const ChannelInfo& channel, const DisplayRange& slideRange)
 {
     if (channel.userOverrideRange || channel.displayRange.autoDetected) {
