@@ -320,6 +320,13 @@ A fluorescence / non-RGB fixture constructed with a rendition reports the
     HED do not hit each other's.
 11. Restart the viewer: last preset and residual choice remembered, slide
     opens in RGB.
+12. Press Ctrl+Shift+S three times quickly on a large slide: the final view,
+    the menu's check and the status bar agree.
+13. Start a polygon trace, an angle, and (separately) a text edit, then switch
+    stain mode: the trace and the angle are discarded and the text is
+    committed, exactly as on Ctrl+W.
+14. Open a scene in a second instance (lock contention) and switch stains in
+    that instance: still read-only, annotations still shown.
 
 ## 8. Left to the builder
 
@@ -330,3 +337,59 @@ A fluorescence / non-RGB fixture constructed with a rendition reports the
   "reset to RGB on any other open" rule, as long as it is one place and the ICC
   reopen is excluded.
 - Wording of the Channels pane header and status texts.
+
+## 9. Manual checks — results (2026-11-30)
+
+Run by the implementing agent against the installed build of `108fcbb`
+(`build/install/release/bin/slideio-viewer.exe`, same timestamp as the build
+tree's, 2026-11-30 20:26), driven by scripted keyboard, menu and viewport
+clicks, with state read from the log, the window title, `QSettings`, the
+annotation file on disk and screenshots. Fixtures: `JP2K-33003-1.svs` (H&E,
+15374x17497, 3 levels, embedded ScanScope v1 profile), `CMU-1-Small-Region.svs`,
+`08_18_2018_enc_1001_633.czi` (6-channel fluorescence) and the pyramid-less
+`PIT_01_00035_01.tiff` (79754x27955, 1 level). The level cache was on
+(`D:/Projects/slideio/cache`).
+
+**13 pass, 0 fail, 1 partly run** (AP8: its fluorescence half passes, its
+associated-image half is not run and needs the owner).
+
+| # | Verdict | What was observed |
+|---|---|---|
+| AP1 | pass | At 11.4x, View › Stain Separation › H&E: log `stain-separated view 'HE' from raw input, 2 channels`, Hematoxylin (0.20,0.30,1.00) and Eosin (1.00,0.30,0.40); Channels pane headed "Stain separation — H&E" with those two rows; nuclei bright blue-violet; zoom indicator still 11.4x (28.5%) and the same tissue at the same screen positions; status bar "Stains: H&E". Detected ranges 0–1.206 and 0–1.047. |
+| AP2 | pass | Unticking Eosin in the Channels pane (the click did reach the dock) left hematoxylin alone, "1 visible". The minimap did not follow the visibility change (see below). |
+| AP3 | pass | Ctrl+Shift+S: log `'' from raw input (was 'HE')`, RGB at 11.4x, same place, no stain indicator; again: `'HE' ... (was '')`, H&E at the same place. |
+| AP4 | pass | Ctrl+Shift+I in H&E: `'HE' from managed input (was 'HE')`, `stain-separated view 'HE' from managed input`; ranges moved to 0–1.357 / 0–1.420 (raw: 1.206 / 1.047); minimap lighter; same place; status bar "sRGB" and "Stains: H&E" side by side. Toggling back reopened from raw input with the raw ranges exactly restored. `view/colorManagement` followed (true, then false). |
+| AP5 | pass | In H&E the residual item was enabled; ticking it: `'HE+R'`, third channel "Residual" (0.80,0.80,0.80). H&E-DAB: `'HED'`, channels Hematoxylin, Eosin, DAB (1.00,0.70,0.10), no Residual; the residual item greyed, still showing its remembered tick; status "Stains: H&E-DAB". |
+| AP6 | pass | Drew a rectangle in RGB (file: 1 annotation), switched to H&E-DAB (file still 1, rectangle shown on the stain view), Ctrl+Z removed it (file: 0); Ctrl+Y brought it back (file: 1) and Ctrl+Z removed it again (file: 0). Reopening the slide later showed "Annotations (0)", agreeing with the file. |
+| AP7 | pass | From H-DAB + residual, File › Open `CMU-1-Small-Region.svs`: opened RGB, 3 channels, menu checked RGB (off), no stain indicator. Ctrl+Shift+S went to `'HDAB+R'` (the preset and residual used last); status "Stains: H-DAB + residual". |
+| AP8 | partly run | **Fluorescence: pass** — on the CZI the Stain Separation item was greyed with the tooltip "Stain separation needs an 8- or 16-bit RGB brightfield slide."; Ctrl+Shift+S there logged nothing. **Associated image: not run — needs owner.** Double-clicking the SVS's Thumbnail in the Associated Images dock opened it in a separate "Thumbnail" window, leaving the main view on the scene, so the main window's submenu correctly stayed enabled (and Ctrl+Shift+S then applied to the scene). No route that shows an associated image in the main view was found quickly enough to check the disabled state there. |
+| AP9 | pass | In H&E (and every stain mode used) the Properties panel kept Pixel type uint8 and Channels 3 — the file's values — while the Channels pane listed the stains. |
+| AP10 | pass | `PIT_01_00035_01.tiff`: RGB built 4 resident of 6 levels and saved entry `9e23bd40…`; H&E (residual on, so HE+R) missed (`no entry 78db83d5…`), built 3 resident of 6 and saved it; H&E-DAB missed (`no entry 1350b418…`) — it did not hit HE+R — built and saved; back to H&E: `loaded built levels ... from cache 78db83d5…` in 696 ms; Ctrl+Shift+S to RGB: `loaded ... from cache 9e23bd40…` in 593 ms. The three `header.json` files carry `formatVersion` 4 and `stainTag` '', 'HE+R' and 'HED'. Plain H&E without residual was not run through the cache. The smaller `PIT_01_00045_01.tiff` was tried first and correctly used no cache: its open produced an overview. |
+| AP11 | pass | A second instance launched mid-run (last used: H-DAB + residual) opened the slide in RGB and its Ctrl+Shift+S went to `'HDAB+R'`. After a full restart (registry `view/stainPreset` 1, `view/stainResidual` true) the slide opened in RGB with the menu on RGB (off), and Ctrl+Shift+S went to H&E + residual. |
+| AP12 | pass | Three Ctrl+Shift+S presses 150 ms apart from H&E-DAB on the 15374x17497 SVS: one reopen only (`'' from raw input (was 'HED')`); the two presses that arrived while it was loading were dropped. Final state agreed everywhere: RGB view at the same place, menu on RGB (off), no stain indicator. |
+| AP13 | pass | A three-vertex polygon trace in H&E-DAB, then Ctrl+Shift+S: trace gone, file 0 annotations. An angle with its first ray drawn (label 70.3°), then Ctrl+Shift+S: gone, file 0. A text with "stain" typed and the editor still open, then Ctrl+Shift+S: committed — file 1 annotation, `text label=stain`, shown on the reopened view. The text was then removed with Ctrl+Z. |
+| AP14 | pass | Instance 1 had the SVS open with one rectangle saved. Instance 2 on the same slide logged `Annotations locked by another instance ... process 47760`, showed the rectangle with "Annotations (1)" and "Annotations disabled" in the status bar. Ctrl+Shift+S in instance 2: `'HDAB+R'`, the lock warning logged again on the reopen, rectangle still shown, still "Annotations disabled"; the annotation file's timestamp did not change and the lock file still named process 47760. |
+
+**Found outside the checks — the minimap's background is lit in a stain
+view.** In every stain view of a slide that has an open-time overview (all of
+`JP2K-33003-1.svs`'s, and `CMU-1-Small-Region.svs` in H-DAB + residual) the
+minimap's background is tinted — blue-violet in H&E, pink-red in H&E-DAB, a
+pale pink wash in H-DAB + residual — while the main view's background is
+black. §6.6 says the clamp exists to stop exactly that, and §6.8 says the
+minimap uses the same channel settings as the view. Cause, read from the
+code and not yet confirmed by a fix: `openSceneSync` renders the open-time
+thumbnail inside `readCoarseLevelAndBuildThumbnail`, and only afterwards calls
+`core::applyStainDisplayRanges`, so the thumbnail is mapped through the
+unclamped, negative detected minimums. A built overview (`onBuiltLevelsComplete`)
+is rendered later from the clamped `slideInfo` and should not have this. Not
+fixed in this round; left for the owner to decide.
+
+**Also seen, not a stain-view regression as far as can be told:** the minimap
+does not follow a channel visibility change (AP2) — it is the image rendered
+at open.
+
+The test run changed state outside the repository: `view/stainPreset` and
+`view/stainResidual` now exist in the registry (1 and true), three cache
+entries for `PIT_01_00035_01.tiff` were written to `D:/Projects/slideio/cache`,
+and `F:/Documents/SlideIO Viewer/annotations/adf6e9fcfb3ba67a.s0.annotations.json`
+was written and left with no annotations.
