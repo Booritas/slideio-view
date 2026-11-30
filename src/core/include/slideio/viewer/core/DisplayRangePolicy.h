@@ -40,4 +40,12 @@ void adoptSlideRangeForSingleChannel(SlideInfo& info);
 /// another.
 std::pair<double, double> channelDisplayRange(const ChannelInfo& channel, const DisplayRange& slideRange);
 
+/// For a stain-separated scene, raises a negative display minimum to 0 in every
+/// channel's `displayRange` and `autoDisplayRange` and in the slide-wide range:
+/// optical-density channels are non-negative, and a detected negative minimum
+/// is noise that would wash the stain out. A range whose maximum is not above
+/// 0 is left as it was, so an all-negative channel stays visible. Max and the
+/// `autoDetected` flags are untouched. Does nothing when no stain preset is set.
+void applyStainDisplayRanges(SlideInfo& info);
+
 } // namespace slideio::viewer::core

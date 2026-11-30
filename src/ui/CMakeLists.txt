@@ -15,6 +15,7 @@ add_library(slideio-viewer-ui STATIC
     src/AnnotationMeasurementExport.cpp
     src/TextAnnotationLayout.cpp
     src/CalibrationPolicy.cpp
+    src/StainSeparationPolicy.cpp
     src/CalibrationDialog.cpp
     src/MeasurementLabel.cpp
     src/OverviewRendering.cpp

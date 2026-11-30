@@ -89,6 +89,7 @@ QJsonObject keyToJson(const core::BuiltLevelCacheKey& key)
     o.insert(QStringLiteral("colorMode"), static_cast<int>(key.colorMode));
     o.insert(QStringLiteral("profileFingerprint"), QString::fromStdString(key.profileFingerprint));
     o.insert(QStringLiteral("renditionTag"), QString::fromStdString(key.renditionTag));
+    o.insert(QStringLiteral("stainTag"), QString::fromStdString(key.stainTag));
     o.insert(QStringLiteral("slideioVersion"), QString::fromStdString(key.slideioVersion));
     o.insert(QStringLiteral("formatVersion"), key.formatVersion);
     return o;
@@ -148,7 +149,8 @@ bool keyFromJson(const QJsonObject& o, core::BuiltLevelCacheKey& key)
         || !jsonInt(o, "sourceHeight", key.sourceHeight) || !jsonInt(o, "numChannels", key.numChannels)
         || !jsonInt(o, "dataType", dataType) || !jsonInt(o, "colorMode", colorMode)
         || !jsonString(o, "profileFingerprint", key.profileFingerprint)
-        || !jsonString(o, "renditionTag", key.renditionTag) || !jsonString(o, "slideioVersion", key.slideioVersion)
+        || !jsonString(o, "renditionTag", key.renditionTag) || !jsonString(o, "stainTag", key.stainTag)
+        || !jsonString(o, "slideioVersion", key.slideioVersion)
         || !jsonInt(o, "formatVersion", key.formatVersion)) {
         return false;
     }

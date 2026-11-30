@@ -28,6 +28,7 @@ BuiltLevelCacheKey baseKey()
     k.colorMode = ColorMode::Managed;
     k.profileFingerprint = "aaaaaaaaaaaaaaaa";
     k.renditionTag = "srgb/perceptual";
+    k.stainTag = "HE+R";
     k.slideioVersion = "2.0.0";
     return k;
 }
@@ -77,6 +78,7 @@ TEST_CASE("builtLevelCacheKeyName changes with every key field", "[BuiltLevelCac
     check("colorMode", [](auto& k) { k.colorMode = ColorMode::Raw; });
     check("profileFingerprint", [](auto& k) { k.profileFingerprint = "bbbbbbbbbbbbbbbb"; });
     check("renditionTag", [](auto& k) { k.renditionTag = "srgb/relative"; });
+    check("stainTag", [](auto& k) { k.stainTag = "HED"; });
     check("slideioVersion", [](auto& k) { k.slideioVersion = "2.0.1"; });
     check("formatVersion", [](auto& k) { k.formatVersion += 1; });
 
@@ -104,6 +106,7 @@ TEST_CASE("builtLevelCacheKeyFor fills the key from the identity", "[BuiltLevelC
     id.fileModifiedMs = 77;
     id.managedProfileFingerprint = "fp";
     id.managedRenditionTag = "tag";
+    id.stainTag = "HE+R";
     id.slideioVersion = "v";
     LevelInfo source;
     source.width = 4096;
@@ -115,6 +118,7 @@ TEST_CASE("builtLevelCacheKeyFor fills the key from the identity", "[BuiltLevelC
         REQUIRE(key.has_value());
         CHECK(key->profileFingerprint.empty());
         CHECK(key->renditionTag.empty());
+        CHECK(key->stainTag == "HE+R");
         CHECK(key->colorMode == ColorMode::Raw);
         CHECK(key->slideId == "slide");
         CHECK(key->driverId == "OMETIFF");
@@ -142,7 +146,19 @@ TEST_CASE("builtLevelCacheKeyFor fills the key from the identity", "[BuiltLevelC
         REQUIRE(key.has_value());
         CHECK(key->profileFingerprint == "fp");
         CHECK(key->renditionTag == "tag");
+        CHECK(key->stainTag == "HE+R");
     }
+}
+
+TEST_CASE("stain tag distinguishes keys and the format version is 4", "[BuiltLevelCache]")
+{
+    BuiltLevelCacheKey a = baseKey();
+    BuiltLevelCacheKey b = baseKey();
+    a.stainTag = "HE+R";
+    b.stainTag = "HED";
+    CHECK(a != b);
+    CHECK(builtLevelCacheKeyName(a) != builtLevelCacheKeyName(b));
+    CHECK(kBuiltLevelCacheFormatVersion == 4);
 }
 
 TEST_CASE("colorProfileFingerprint", "[BuiltLevelCache]")

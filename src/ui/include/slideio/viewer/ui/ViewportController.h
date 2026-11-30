@@ -38,6 +38,11 @@ public:
 
     void fitToSlide();
 
+    /// Centres the view on (centerX, centerY) in level-0 slide coordinates at
+    /// `scale`, clamped to the limits zoomToPoint enforces. Puts a reopened
+    /// scene back where the user was looking.
+    void setView(double centerX, double centerY, double scale);
+
     /// Centres the view on `target` and zooms so it fits with `marginFraction`
     /// of the screen free on each side.
     void showRect(const core::RectF& target, double marginFraction);
