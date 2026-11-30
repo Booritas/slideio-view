@@ -19,7 +19,9 @@ namespace slideio::viewer::core
 // whose pixels a new build would compute differently.
 // 2: extern/slideio moved to 43d1d380 (GDAL pyramidal TIFFs, concurrent reads).
 // 3: extern/slideio moved to c56bd092 (StainSeparation transformation).
-constexpr int kBuiltLevelCacheFormatVersion = 3;
+// 4: the key gained stainTag, naming the stain rendition a build was made in;
+//    an older header has no such field and is a miss.
+constexpr int kBuiltLevelCacheFormatVersion = 4;
 constexpr int64_t kCacheTemporaryMaxAgeSeconds = 86400;
 
 /// Everything that decides whether a stored build may stand in for a fresh one.
@@ -41,6 +43,7 @@ struct BuiltLevelCacheKey
     ColorMode colorMode = ColorMode::Raw;
     std::string profileFingerprint; // empty for Raw
     std::string renditionTag;       // empty for Raw
+    std::string stainTag;           // empty when not a stain rendition
     std::string slideioVersion;
     int formatVersion = kBuiltLevelCacheFormatVersion;
 };
@@ -58,6 +61,7 @@ struct BuiltLevelCacheIdentity
     int64_t fileModifiedMs = 0;
     std::string managedProfileFingerprint; // empty: no managed rendition can be cached
     std::string managedRenditionTag;
+    std::string stainTag; // empty when the build is not a stain rendition
     std::string slideioVersion;
 };
 
