@@ -765,6 +765,11 @@ void readCoarseLevelAndBuildThumbnail(slideio::viewer::core::ISlideSource& slide
     const int coarsestLevel = core::coarsestStoredLevelIndex(pyramidLevels);
     if (coarsestLevel < 0) return;
     const auto& coarseLvl = pyramid.levelInfo(coarsestLevel);
+    // The tiles read and cached here are keyed in the mode the source serves,
+    // which is what the controller is set to when the result is installed. That
+    // is Raw for every open but a stain view over managed input; keyed Raw
+    // there, the cached preview would sit under keys the controller never asks for.
+    const core::ColorMode sourceMode = slideSource.colorMode();
     // A pyramid's coarsest level is a handful of tiles, so it gets read whole.
     // A slide with no downsampled level has only its full-resolution level:
     // a 82432x103936 WSI is a 322x406 grid of 256px tiles, and reading all
@@ -894,7 +899,7 @@ void readCoarseLevelAndBuildThumbnail(slideio::viewer::core::ISlideSource& slide
     for (int r = 0; r < coarseLvl.tilesY; r += samplingPlan.strideY) {
         for (int c = 0; c < coarseLvl.tilesX; c += samplingPlan.strideX) {
             for (int z = 0; z < numZ; ++z) {
-                core::TileKey tileKey(coarsestLevel, c, r, z);
+                core::TileKey tileKey(coarsestLevel, c, r, z, 0, sourceMode);
                 const auto tileStart = std::chrono::steady_clock::now();
                 // sliceLevelRaster returns the complete grid in row-major order,
                 // so the tile for (c, r) is at a computed index -- no search. The
@@ -1149,7 +1154,7 @@ void readCoarseLevelAndBuildThumbnail(slideio::viewer::core::ISlideSource& slide
                 if (idx >= coarseTiles.size()) return;
                 auto& td = coarseTiles[idx++];
                 if (td.isEmpty() || td.isError()) continue;
-                core::TileKey tileKey(coarsestLevel, c, r, preferredZ);
+                core::TileKey tileKey(coarsestLevel, c, r, preferredZ, 0, sourceMode);
                 tileCache.insert(tileKey, std::make_shared<core::TileData>(std::move(td)));
             }
         }
