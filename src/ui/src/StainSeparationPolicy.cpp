@@ -11,18 +11,15 @@ using core::StainRendition;
 StainMenuState stainMenuState(bool slideOpen, bool auxImageShown, bool applies, StainPreset selected)
 {
     StainMenuState state;
-    if (!slideOpen)
-    {
+    if (!slideOpen) {
         state.disabledReason = "No slide is open.";
         return state;
     }
-    if (auxImageShown)
-    {
+    if (auxImageShown) {
         state.disabledReason = "Stain separation is not available for associated images.";
         return state;
     }
-    if (!applies)
-    {
+    if (!applies) {
         state.disabledReason = "Stain separation needs an 8- or 16-bit RGB brightfield slide.";
         return state;
     }
@@ -33,8 +30,7 @@ StainMenuState stainMenuState(bool slideOpen, bool auxImageShown, bool applies, 
 
 StainRendition toggledStain(StainRendition current, StainPreset lastPreset, bool lastResidual)
 {
-    if (current.preset != StainPreset::None)
-    {
+    if (current.preset != StainPreset::None) {
         return {};
     }
     StainRendition next;
@@ -45,13 +41,11 @@ StainRendition toggledStain(StainRendition current, StainPreset lastPreset, bool
 
 std::string stainStatusText(StainRendition r)
 {
-    if (r.preset == StainPreset::None)
-    {
+    if (r.preset == StainPreset::None) {
         return {};
     }
     std::string text = "Stains: " + core::stainPresetDisplayName(r.preset);
-    if (r.residual)
-    {
+    if (r.residual) {
         text += " + residual";
     }
     return text;
@@ -59,8 +53,7 @@ std::string stainStatusText(StainRendition r)
 
 std::string stainChannelsCaption(StainRendition r)
 {
-    if (r.preset == StainPreset::None)
-    {
+    if (r.preset == StainPreset::None) {
         return {};
     }
     // U+2014 written as UTF-8 bytes so the source encoding cannot matter.
@@ -69,12 +62,10 @@ std::string stainChannelsCaption(StainRendition r)
 
 SlideRectBackground slideRectBackground(int numChannels, bool isBrightfield, StainPreset stainPreset)
 {
-    if (stainPreset != StainPreset::None)
-    {
+    if (stainPreset != StainPreset::None) {
         return SlideRectBackground::Black;
     }
-    if (numChannels < 3)
-    {
+    if (numChannels < 3) {
         return SlideRectBackground::Chrome;
     }
     return isBrightfield ? SlideRectBackground::White : SlideRectBackground::Black;

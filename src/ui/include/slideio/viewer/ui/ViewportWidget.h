@@ -300,6 +300,11 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    /// The body of closeSlide() without resetting the stain request and the
+    /// view to restore. Every open calls this after deciding what to keep;
+    /// closeSlide() is the explicit close and resets both first.
+    void releaseSlide();
+
     void updateCursor();
 
     /// The annotation under a screen point: core's geometric hit test, and the

@@ -64,7 +64,10 @@ struct ChannelMixerPanel::Impl
         // rather than in the dock title, which would rename the View menu's
         // toggle action for this panel.
         auto* container = new QWidget(owner);
-        container->setStyleSheet("background-color: #2D2D2D;");
+        // Scoped by object name: an unscoped rule cascades into the scroll
+        // area's scroll bars and replaces their native drawing.
+        container->setObjectName(QStringLiteral("channelContainer"));
+        container->setStyleSheet(QStringLiteral("#channelContainer { background-color: #2D2D2D; }"));
         auto* containerLayout = new QVBoxLayout(container);
         containerLayout->setContentsMargins(0, 0, 0, 0);
         containerLayout->setSpacing(0);
