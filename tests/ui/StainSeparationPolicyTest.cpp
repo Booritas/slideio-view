@@ -52,3 +52,21 @@ TEST_CASE("status text and channel caption", "[ui][StainSeparationPolicy]")
     CHECK(stainChannelsCaption({StainPreset::HDAB, false}) == "Stain separation \xE2\x80\x94 H-DAB");
     CHECK(stainChannelsCaption({StainPreset::None, false}).empty());
 }
+
+TEST_CASE("a stain view clears its slide rect to black at any channel count", "[ui][StainSeparationPolicy]")
+{
+    // H&E and H-DAB without residual: two channels, which alone would stay grey.
+    CHECK(slideRectBackground(2, false, StainPreset::HE) == SlideRectBackground::Black);
+    CHECK(slideRectBackground(2, false, StainPreset::HDAB) == SlideRectBackground::Black);
+    CHECK(slideRectBackground(3, false, StainPreset::HED) == SlideRectBackground::Black);
+    CHECK(slideRectBackground(3, false, StainPreset::HE) == SlideRectBackground::Black);
+}
+
+TEST_CASE("without a stain view the slide rect background is unchanged", "[ui][StainSeparationPolicy]")
+{
+    CHECK(slideRectBackground(3, true, StainPreset::None) == SlideRectBackground::White);
+    CHECK(slideRectBackground(4, false, StainPreset::None) == SlideRectBackground::Black);
+    CHECK(slideRectBackground(1, true, StainPreset::None) == SlideRectBackground::Chrome);
+    CHECK(slideRectBackground(1, false, StainPreset::None) == SlideRectBackground::Chrome);
+    CHECK(slideRectBackground(2, false, StainPreset::None) == SlideRectBackground::Chrome);
+}

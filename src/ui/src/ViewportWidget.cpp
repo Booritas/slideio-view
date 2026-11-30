@@ -5,6 +5,7 @@
 #include "slideio/viewer/ui/LayersPanelPolicy.h"
 #include "slideio/viewer/ui/MeasurementLabel.h"
 #include "slideio/viewer/ui/OverviewRendering.h"
+#include "slideio/viewer/ui/StainSeparationPolicy.h"
 #include "slideio/viewer/ui/TextAnnotationLayout.h"
 
 #include "slideio/viewer/app/AnnotationEditing.h"
@@ -4958,7 +4959,11 @@ void ViewportWidget::paintGL()
     // heuristic in SlideIOAdapter flags both as brightfield, which would
     // paint white under a dark fluorescence image. Falling through to the
     // chrome gray keeps the slide-rect / periphery boundary invisible.
-    if (m_impl->slideInfo.numChannels >= 3) {
+    // A stain view is unambiguous whatever its channel count -- H&E and H-DAB
+    // without residual have two -- and is always black (ui::slideRectBackground).
+    const SlideRectBackground slideBackground = slideRectBackground(
+        m_impl->slideInfo.numChannels, m_impl->slideInfo.isBrightfield, m_impl->slideInfo.stainRendition.preset);
+    if (slideBackground != SlideRectBackground::Chrome) {
         const auto& vpInfo = m_impl->controller->viewport();
         double tlx = 0.0, tly = 0.0, brx = 0.0, bry = 0.0;
         vpInfo.slideToScreen(0.0, 0.0, tlx, tly);
@@ -4979,7 +4984,7 @@ void ViewportWidget::paintGL()
             int scissorY = fbHeight - y1;
             int scissorH = y1 - y0;
             int scissorW = x1 - x0;
-            if (m_impl->slideInfo.isBrightfield) {
+            if (slideBackground == SlideRectBackground::White) {
                 m_impl->gl->glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
             } else {
                 m_impl->gl->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
