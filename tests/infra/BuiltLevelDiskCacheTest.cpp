@@ -43,6 +43,7 @@ core::BuiltLevelCacheKey makeKey(core::DataType type, int channels)
     key.colorMode = core::ColorMode::Managed;
     key.profileFingerprint = "00112233aabbccdd";
     key.renditionTag = "srgb/perceptual";
+    key.stainTag = "HE+R";
     key.slideioVersion = "2.0.0";
     return key;
 }
@@ -234,6 +235,25 @@ TEST_CASE("each corruption is a miss", "[BuiltLevelDiskCache]")
         auto other = key;
         other.slideioVersion = "2.0.1";
         REQUIRE_FALSE(cache.load(other, rasters.sizes, 3, kNoCancel).has_value());
+    }
+    SECTION("different stain tag")
+    {
+        auto other = key;
+        other.stainTag = "HED";
+        REQUIRE_FALSE(cache.load(other, rasters.sizes, 3, kNoCancel).has_value());
+    }
+    SECTION("header without a stain tag")
+    {
+        QFile f(dir + "/header.json");
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        QByteArray text = f.readAll();
+        f.close();
+        REQUIRE(text.contains("\"stainTag\":\"HE+R\""));
+        text.replace("\"stainTag\":\"HE+R\"", "\"stainTagX\":\"HE+R\"");
+        REQUIRE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(text);
+        f.close();
+        REQUIRE_FALSE(cache.load(key, rasters.sizes, 3, kNoCancel).has_value());
     }
     SECTION("different driver")
     {

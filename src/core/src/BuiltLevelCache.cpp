@@ -83,7 +83,7 @@ bool operator==(const BuiltLevelCacheKey& a, const BuiltLevelCacheKey& b)
            a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.numChannels == b.numChannels &&
            a.dataType == b.dataType && a.residentFactors == b.residentFactors && a.colorMode == b.colorMode &&
            a.profileFingerprint == b.profileFingerprint && a.renditionTag == b.renditionTag &&
-           a.slideioVersion == b.slideioVersion && a.formatVersion == b.formatVersion;
+           a.stainTag == b.stainTag && a.slideioVersion == b.slideioVersion && a.formatVersion == b.formatVersion;
 }
 
 bool operator!=(const BuiltLevelCacheKey& a, const BuiltLevelCacheKey& b)
@@ -115,6 +115,7 @@ std::optional<BuiltLevelCacheKey> builtLevelCacheKeyFor(const BuiltLevelCacheIde
         key.profileFingerprint = identity.managedProfileFingerprint;
         key.renditionTag = identity.managedRenditionTag;
     }
+    key.stainTag = identity.stainTag;
     key.slideioVersion = identity.slideioVersion;
     return key;
 }
@@ -139,6 +140,7 @@ std::string builtLevelCacheKeyName(const BuiltLevelCacheKey& key)
     appendInt(s, static_cast<int>(key.colorMode));
     appendString(s, key.profileFingerprint);
     appendString(s, key.renditionTag);
+    appendString(s, key.stainTag);
     appendString(s, key.slideioVersion);
     appendInt(s, key.formatVersion);
     return hex16(fnv1a(s, kFnvOffsetA)) + hex16(fnv1a(s, kFnvOffsetB));
