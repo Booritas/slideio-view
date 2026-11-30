@@ -4,6 +4,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstring>
+#include <vector>
+
 using namespace slideio::viewer;
 using core::ChannelInfo;
 using core::DataType;
@@ -133,4 +136,37 @@ TEST_CASE("the minimap says building only when the built overview is the only on
     CHECK_FALSE(shouldShowOverviewBuilding(true, true));
     CHECK_FALSE(shouldShowOverviewBuilding(false, false));
     CHECK_FALSE(shouldShowOverviewBuilding(false, true));
+}
+
+TEST_CASE("a stain overview rendered after the clamp has a black background", "[ui][OverviewRendering][stain]")
+{
+    // Two Float32 stain channels whose detected minimum is negative, as
+    // SlideIO's unclamped separation produces. Background is an amount of 0.
+    SlideInfo info;
+    info.numChannels = 2;
+    info.channelDataType = DataType::Float32;
+    info.isBrightfield = false;
+    info.stainRendition.preset = core::StainPreset::HE;
+    info.displayRange = core::DisplayRange{-0.3, 1.5, true};
+    info.channels = {channel(0.3f, 0.2f, 1.0f), channel(1.0f, 0.2f, 0.6f)};
+    for (auto& c : info.channels) {
+        c.dataType = DataType::Float32;
+        c.displayRange = core::DisplayRange{-0.3, 1.5, true};
+    }
+
+    const float background[2] = {0.0f, 0.0f};
+    std::vector<uint8_t> bytes(sizeof(background));
+    std::memcpy(bytes.data(), background, sizeof(background));
+    const TileData block(bytes, 1, 1, 2, DataType::Float32);
+
+    // The defect: mapped through the negative minimum, 0 is lit.
+    const QImage unclamped = ui::renderOverviewImage(block, info);
+    REQUIRE(!unclamped.isNull());
+    CHECK(unclamped.pixelColor(0, 0) != QColor(Qt::black));
+
+    // The open-time pass clamps before it renders (spec 2026-11-30 section 6.6/6.8).
+    core::applyStainDisplayRanges(info);
+    const QImage clamped = ui::renderOverviewImage(block, info);
+    REQUIRE(!clamped.isNull());
+    CHECK(clamped.pixelColor(0, 0) == QColor(Qt::black));
 }
