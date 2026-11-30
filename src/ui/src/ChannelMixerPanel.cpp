@@ -42,6 +42,7 @@ struct ChannelMixerPanel::Impl
     std::vector<core::ChannelInfo> channels;
     std::vector<ChannelRow> rows;
 
+    QLabel* captionLabel = nullptr;
     QScrollArea* scrollArea = nullptr;
     QWidget* contentWidget = nullptr;
     QVBoxLayout* contentLayout = nullptr;
@@ -58,7 +59,23 @@ struct ChannelMixerPanel::Impl
 
     void buildUi()
     {
-        scrollArea = new QScrollArea(owner);
+        // The caption sits above the scroll area rather than inside the
+        // content widget, which clearRows() replaces on every rebuild, and
+        // rather than in the dock title, which would rename the View menu's
+        // toggle action for this panel.
+        auto* container = new QWidget(owner);
+        container->setStyleSheet("background-color: #2D2D2D;");
+        auto* containerLayout = new QVBoxLayout(container);
+        containerLayout->setContentsMargins(0, 0, 0, 0);
+        containerLayout->setSpacing(0);
+
+        captionLabel = new QLabel(container);
+        captionLabel->setStyleSheet("color:#E0B050; font-weight:bold; padding:4px 6px;");
+        captionLabel->setWordWrap(true);
+        captionLabel->setVisible(false);
+        containerLayout->addWidget(captionLabel);
+
+        scrollArea = new QScrollArea(container);
         scrollArea->setWidgetResizable(true);
         scrollArea->setFrameShape(QFrame::NoFrame);
 
@@ -70,7 +87,8 @@ struct ChannelMixerPanel::Impl
         contentLayout->addStretch();
 
         scrollArea->setWidget(contentWidget);
-        owner->setWidget(scrollArea);
+        containerLayout->addWidget(scrollArea, 1);
+        owner->setWidget(container);
     }
 
     void clearRows()
@@ -597,6 +615,12 @@ void ChannelMixerPanel::clearChannels()
     m_impl->originalChannels.reset();
     m_impl->preToggleVisibility.reset();
     m_impl->clearRows();
+}
+
+void ChannelMixerPanel::setCaption(const QString& text)
+{
+    m_impl->captionLabel->setText(text);
+    m_impl->captionLabel->setVisible(!text.isEmpty());
 }
 
 std::vector<core::ChannelInfo> ChannelMixerPanel::channelSettings() const

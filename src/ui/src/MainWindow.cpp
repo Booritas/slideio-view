@@ -12,6 +12,8 @@
 #include "slideio/viewer/core/AnnotationGeoJson.h"
 #include "slideio/viewer/core/ColorManagement.h"
 #include "slideio/viewer/core/SlideId.h"
+#include "slideio/viewer/core/StainRendition.h"
+#include "slideio/viewer/core/StainSeparation.h"
 #include "slideio/viewer/infra/BuiltLevelDiskCache.h"
 #include "slideio/viewer/infra/JsonAnnotationRepository.h"
 #include "slideio/viewer/infra/QSettingsAnnotationCategoryStore.h"
@@ -40,6 +42,7 @@
 #include "slideio/viewer/ui/SceneThumbnailPanel.h"
 #include "slideio/viewer/ui/ShortcutPolicy.h"
 #include "slideio/viewer/ui/SlidePropertiesPanel.h"
+#include "slideio/viewer/ui/StainSeparationPolicy.h"
 #include "slideio/viewer/ui/CalibrationDialog.h"
 #include "slideio/viewer/ui/SlideProfilesDialog.h"
 #include "slideio/viewer/ui/WorkspaceChangeDialog.h"
@@ -119,6 +122,37 @@ const QString kApplicationTitle = QStringLiteral("SlideIO Viewer");
 
 constexpr auto kDefaultProfileKey = "color/defaultSourceProfile";
 constexpr auto kColorManagementKey = "view/colorManagement";
+constexpr auto kStainPresetKey = "view/stainPreset";
+constexpr auto kStainResidualKey = "view/stainResidual";
+
+/// The remembered preset as stored; anything unknown reads as none, which the
+/// toggle turns into H&E.
+slideio::viewer::core::StainPreset stainPresetFromSetting(const QString& value)
+{
+    using slideio::viewer::core::StainPreset;
+    if (value == QStringLiteral("HE")) {
+        return StainPreset::HE;
+    }
+    if (value == QStringLiteral("HDAB")) {
+        return StainPreset::HDAB;
+    }
+    if (value == QStringLiteral("HED")) {
+        return StainPreset::HED;
+    }
+    return StainPreset::None;
+}
+
+QString stainPresetSetting(slideio::viewer::core::StainPreset preset)
+{
+    using slideio::viewer::core::StainPreset;
+    switch (preset) {
+    case StainPreset::HE: return QStringLiteral("HE");
+    case StainPreset::HDAB: return QStringLiteral("HDAB");
+    case StainPreset::HED: return QStringLiteral("HED");
+    case StainPreset::None: break;
+    }
+    return QString();
+}
 
 // What these two actions do, held in one place because the slide-opened handler
 // restores them after a problem has temporarily displaced them. std::string
@@ -273,6 +307,19 @@ struct MainWindow::Impl
     QAction* annotationPropertiesToggleAction = nullptr;
     QAction* layersToggleAction = nullptr;
     QAction* colorManagementAction = nullptr;
+    // View > Stain Separation (spec 2026-11-30 section 6.4). The four presets
+    // are one exclusive group; the residual flag and the last preset are
+    // preferences, read once here and written on each user choice.
+    QMenu* stainMenu = nullptr;
+    QActionGroup* stainPresetGroup = nullptr;
+    QAction* stainOffAction = nullptr;
+    QAction* stainHeAction = nullptr;
+    QAction* stainHdabAction = nullptr;
+    QAction* stainHedAction = nullptr;
+    QAction* stainResidualAction = nullptr;
+    QAction* toggleStainsAction = nullptr;
+    core::StainPreset lastStainPreset = core::StainPreset::None;
+    bool lastStainResidual = false;
     QAction* setDefaultProfileAction = nullptr;
     QAction* clearDefaultProfileAction = nullptr;
     QAction* setSlideProfileAction = nullptr;
@@ -427,6 +474,110 @@ struct MainWindow::Impl
     /// import design specs.
     void importAnnotations();
 
+    /// The colour mode a stain request is computed from: the Color Management
+    /// item as it stands, which is the remembered preference wherever colour
+    /// management is available at all.
+    [[nodiscard]] core::ColorMode stainRequestInputMode() const
+    {
+        return (colorManagementAction->isEnabled() && colorManagementAction->isChecked()) ? core::ColorMode::Managed
+                                                                                           : core::ColorMode::Raw;
+    }
+
+    void checkStainPresetAction(core::StainPreset preset)
+    {
+        QAction* target = stainOffAction;
+        switch (preset) {
+        case core::StainPreset::HE: target = stainHeAction; break;
+        case core::StainPreset::HDAB: target = stainHdabAction; break;
+        case core::StainPreset::HED: target = stainHedAction; break;
+        case core::StainPreset::None: break;
+        }
+        const QSignalBlocker blocker(target);
+        target->setChecked(true);
+    }
+
+    [[nodiscard]] core::StainPreset checkedStainPreset() const
+    {
+        const QAction* checked = stainPresetGroup->checkedAction();
+        if (checked == stainHeAction) {
+            return core::StainPreset::HE;
+        }
+        if (checked == stainHdabAction) {
+            return core::StainPreset::HDAB;
+        }
+        if (checked == stainHedAction) {
+            return core::StainPreset::HED;
+        }
+        return core::StainPreset::None;
+    }
+
+    void applyStainMenuState(const StainMenuState& state)
+    {
+        const QString reason = QString::fromStdString(state.disabledReason);
+        stainMenu->menuAction()->setEnabled(state.enabled);
+        stainMenu->menuAction()->setToolTip(reason);
+        for (QAction* action : stainPresetGroup->actions()) {
+            action->setEnabled(state.enabled);
+        }
+        stainResidualAction->setEnabled(state.residualEnabled);
+        toggleStainsAction->setEnabled(state.enabled);
+        toggleStainsAction->setToolTip(reason);
+    }
+
+    /// Nothing open, a close, a failed open, or an open still loading: RGB,
+    /// nothing in the status bar or the Channels caption, the submenu off.
+    /// Read from no stored request -- after a close there is none to trust.
+    void applyClosedStainState()
+    {
+        checkStainPresetAction(core::StainPreset::None);
+        applyStainMenuState(stainMenuState(false, false, false, core::StainPreset::None));
+        statusBarManager->setStainMode(QString());
+        channelMixerPanel->setCaption(QString());
+    }
+
+    /// The menu, the status bar and the caption from what is DRAWN
+    /// (slideInfo().stainRendition), never from what was last asked for: a
+    /// request can be dropped or refused, and a check mark that names a view
+    /// not on screen is the one thing this mode must never show.
+    void syncStainMenu()
+    {
+        if (!viewportWidget->isSlideOpen()) {
+            applyClosedStainState();
+            return;
+        }
+        const core::SlideInfo& info = viewportWidget->slideInfo();
+        const core::StainRendition shown = info.stainRendition;
+        checkStainPresetAction(shown.preset);
+        const bool auxShown = viewportWidget->isAuxImageShown();
+        const bool applies = core::stainSeparationApplies(info.fileNumChannels, info.fileChannelDataType,
+                                                          info.fluorescenceHint, auxShown);
+        applyStainMenuState(stainMenuState(true, auxShown, applies, shown.preset));
+        statusBarManager->setStainMode(QString::fromStdString(stainStatusText(shown)));
+        channelMixerPanel->setCaption(QString::fromStdString(stainChannelsCaption(shown)));
+        if (shown.preset != core::StainPreset::None) {
+            // In a stain view the item reports the input the stain was
+            // computed from, which is not always the preference (managed
+            // input may be unavailable). Not a user action: the preference
+            // is not written.
+            const bool managed = info.stainInputMode == core::ColorMode::Managed;
+            {
+                const QSignalBlocker blocker(colorManagementAction);
+                colorManagementAction->setChecked(managed);
+            }
+            statusBarManager->setColorManaged(managed);
+        }
+    }
+
+    /// Asks the viewport for `rendition`. The viewport may drop the request
+    /// (one equal to what is shown, an open still loading), so the menu goes
+    /// straight back to what is drawn: unchanged when nothing happened, the
+    /// closed state when a reopen began, which slideOpened then replaces.
+    void requestStain(core::StainRendition rendition, core::ColorMode inputMode)
+    {
+        viewportWidget->setStainRendition(core::effectiveRendition(rendition), inputMode);
+        syncStainMenu();
+    }
+
     void createActions()
     {
         openAction = new QAction("&Open Slide...", owner);
@@ -485,6 +636,32 @@ struct MainWindow::Impl
         colorManagementAction->setCheckable(true);
         colorManagementAction->setShortcut(QKeySequence("Ctrl+Shift+I"));
         colorManagementAction->setEnabled(false);
+
+        {
+            QSettings settings;
+            lastStainPreset = stainPresetFromSetting(settings.value(kStainPresetKey).toString());
+            lastStainResidual = settings.value(kStainResidualKey, false).toBool();
+        }
+        stainPresetGroup = new QActionGroup(owner);
+        stainPresetGroup->setExclusive(true);
+        // "&&" is a literal ampersand in a QAction text; a single one would
+        // make "H&E" read "HE" with an underlined E.
+        stainOffAction = new QAction("RGB (off)", stainPresetGroup);
+        stainHeAction = new QAction("H&&E", stainPresetGroup);
+        stainHdabAction = new QAction("H-DAB", stainPresetGroup);
+        stainHedAction = new QAction("H&&E-DAB", stainPresetGroup);
+        for (QAction* action : stainPresetGroup->actions()) {
+            action->setCheckable(true);
+            action->setEnabled(false);
+        }
+        stainOffAction->setChecked(true);
+        stainResidualAction = new QAction("Show Residual Channel", owner);
+        stainResidualAction->setCheckable(true);
+        stainResidualAction->setChecked(lastStainResidual);
+        stainResidualAction->setEnabled(false);
+        toggleStainsAction = new QAction("Toggle Stains", owner);
+        toggleStainsAction->setShortcut(QKeySequence("Ctrl+Shift+S"));
+        toggleStainsAction->setEnabled(false);
 
         setDefaultProfileAction = new QAction("Set Default ICC Profile…", owner);
         setDefaultProfileAction->setStatusTip(
@@ -775,6 +952,14 @@ struct MainWindow::Impl
         viewMenu->addAction(layersToggleAction);
         viewMenu->addSeparator();
         viewMenu->addAction(colorManagementAction);
+        stainMenu = viewMenu->addMenu("Stain Separation");
+        stainMenu->setToolTipsVisible(true);
+        stainMenu->addActions(stainPresetGroup->actions());
+        stainMenu->addSeparator();
+        stainMenu->addAction(stainResidualAction);
+        stainMenu->addSeparator();
+        stainMenu->addAction(toggleStainsAction);
+        applyClosedStainState();
         viewMenu->addSeparator();
         viewMenu->addAction(setDefaultProfileAction);
         viewMenu->addAction(clearDefaultProfileAction);
@@ -911,6 +1096,29 @@ struct MainWindow::Impl
 
         QObject::connect(colorManagementAction, &QAction::toggled,
                           owner, &MainWindow::onColorManagementToggled);
+
+        // triggered, not toggled: only a user's choice is a request, and the
+        // syncs above check actions without emitting it.
+        QObject::connect(stainPresetGroup, &QActionGroup::triggered, owner, [this](QAction* /*action*/) {
+            const core::StainPreset preset = checkedStainPreset();
+            if (preset != core::StainPreset::None) {
+                lastStainPreset = preset;
+                QSettings settings;
+                settings.setValue(kStainPresetKey, stainPresetSetting(preset));
+            }
+            requestStain(core::StainRendition{preset, stainResidualAction->isChecked()}, stainRequestInputMode());
+        });
+        QObject::connect(stainResidualAction, &QAction::triggered, owner, [this](bool checked) {
+            lastStainResidual = checked;
+            QSettings settings;
+            settings.setValue(kStainResidualKey, checked);
+            requestStain(core::StainRendition{checkedStainPreset(), checked}, stainRequestInputMode());
+        });
+        QObject::connect(toggleStainsAction, &QAction::triggered, owner, [this]() {
+            const core::StainRendition next =
+                toggledStain(viewportWidget->slideInfo().stainRendition, lastStainPreset, lastStainResidual);
+            requestStain(next, stainRequestInputMode());
+        });
 
         QObject::connect(setDefaultProfileAction, &QAction::triggered,
                           owner, &MainWindow::onSetDefaultColorProfile);
@@ -1285,8 +1493,14 @@ struct MainWindow::Impl
                         : availabilityReason));
 
                 QSettings settings;
-                const bool wanted = available
-                    && settings.value(kColorManagementKey, false).toBool();
+                // A stain view is built in its request's input mode, and the
+                // controller's tile keys must follow THAT mode, never the
+                // preference: the adapter serves only the one it was built in.
+                // Nor is the preference written -- the item is merely synced.
+                const bool stainShown = info.stainRendition.preset != core::StainPreset::None;
+                const bool wanted = stainShown
+                    ? info.stainInputMode == core::ColorMode::Managed
+                    : available && settings.value(kColorManagementKey, false).toBool();
                 // Syncing the action's checked state to the newly opened slide is
                 // not a user action and must not be recorded as one: without this
                 // blocker, an unmanageable slide (wanted == false) changing the
@@ -1327,7 +1541,28 @@ struct MainWindow::Impl
                 if (!pendingEnableSlideId.empty() && available
                     && pendingEnableSlideId == owner->currentSlideId()
                     && !colorManagementAction->isChecked()) {
-                    colorManagementAction->setChecked(true);
+                    if (stainShown) {
+                        // In a stain view turning it on is a reopen, which
+                        // must not start from inside this handler: queued,
+                        // and re-checked, since anything may open meanwhile.
+                        QTimer::singleShot(0, owner, [this, pendingEnableSlideId]() {
+                            if (viewportWidget->isSlideOpen() && pendingEnableSlideId == owner->currentSlideId()
+                                && colorManagementAction->isEnabled() && !colorManagementAction->isChecked()) {
+                                colorManagementAction->setChecked(true);
+                            }
+                        });
+                    } else {
+                        colorManagementAction->setChecked(true);
+                    }
+                }
+
+                // From what was installed, not from what was asked for: a
+                // refused rendition opens as RGB and the menu must say so.
+                syncStainMenu();
+                if (!info.stainUnavailableDetail.empty()) {
+                    statusBarManager->showTransientMessage(
+                        QStringLiteral("Stain separation unavailable: ")
+                        + QString::fromStdString(info.stainUnavailableDetail));
                 }
 
                 metadataPanel->setSlideInfo(info);
@@ -1418,6 +1653,10 @@ struct MainWindow::Impl
                 colorManagementAction->setChecked(false);
             }
             statusBarManager->setColorManaged(false);
+            // RGB, no stain label or caption, submenu off -- for a close, a
+            // failed open, and the start of every reopen alike; a stain view
+            // that does come back is re-synced by slideOpened.
+            applyClosedStainState();
             // Note: scene panel is NOT cleared here because slideClosed also fires
             // during scene switching (openScene calls closeSlide internally).
             // The scene panel is cleared explicitly in openSlide() and the close action.
@@ -3275,6 +3514,16 @@ void MainWindow::onColorManagementToggled(bool enabled)
 {
     QSettings settings;
     settings.setValue(kColorManagementKey, enabled);
+
+    // In a stain view the colour mode is an input of the stain scene, so a
+    // change is a view-preserving reopen in the new mode (spec 2026-11-30
+    // section 6.4), never a live switch the adapter would ignore.
+    const core::StainRequest stain = m_impl->viewportWidget->stainRequest();
+    if (stain.rendition.preset != core::StainPreset::None) {
+        m_impl->statusBarManager->setColorManaged(enabled);
+        m_impl->requestStain(stain.rendition, enabled ? core::ColorMode::Managed : core::ColorMode::Raw);
+        return;
+    }
 
     m_impl->viewportWidget->setColorMode(enabled ? core::ColorMode::Managed
                                                  : core::ColorMode::Raw);
