@@ -1368,3 +1368,67 @@ TEST_CASE("RunningLayerAtAttachStartsUpdating", "[ResultsOverlayService]")
     REQUIRE(ui.drainUntil([&] { return service.layerState(0).mode == Mode::Outlines; }));
     CHECK_FALSE(queriedLayerSince(*store, 0, 1));
 }
+
+TEST_CASE("RunningLayerQueriedWhenWatchCannotOpen", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    store->layers[1].stageState = "running";
+    store->watchFactoryError = "no journal";
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    CHECK(service.layerState(1).updating);
+    service.requestView({0, 0, 100, 100});
+
+    REQUIRE(ui.drainUntil([&] {
+        return service.liveState() == Live::Unavailable && service.layerState(1).mode == Mode::Outlines;
+    }));
+    CHECK_FALSE(service.layerState(1).updating);
+    CHECK_FALSE(service.layerState(1).written.has_value());
+    CHECK(service.layerState(1).inView == 2);
+    CHECK(queriedLayerSince(*store, 0, 1));
+    CHECK(service.selectAt({15, 15}) == std::optional<std::string>("c1"));   // selectable again
+}
+
+TEST_CASE("WatchFailureAfterRunningEndsUpdating", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    core::ResultDetails details;
+    details.layer = "cells";
+    store->details["c1"] = details;
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).mode == Mode::Outlines; }));
+    REQUIRE(service.selectAt({15, 15}) == std::optional<std::string>("c1"));
+    REQUIRE(ui.drainUntil([&] { return service.selectedDetails().has_value(); }));
+
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.selectionSuspended(); }));
+    service.requestView({70, 70, 100, 100});   // layer 1 is skipped while it updates
+    const std::size_t before = queryCount(*store);
+
+    {
+        std::lock_guard<std::mutex> lock(store->mutex);
+        store->nextError = "gone";
+    }
+    store->eventsCv.notify_all();
+    REQUIRE(ui.drainUntil([&] { return service.liveState() == Live::Unavailable; }));
+    CHECK(service.liveUnavailableReason() == "gone");
+    CHECK_FALSE(service.layerState(1).updating);
+    CHECK_FALSE(service.layerState(1).written.has_value());
+    CHECK_FALSE(service.selectionSuspended());
+    CHECK(service.selectedId() == std::optional<std::string>("c1"));
+
+    REQUIRE(ui.drainUntil([&] { return service.selectedDetails().has_value(); }));   // asked again
+    REQUIRE(store->waitFor([&] {
+        for (std::size_t i = before; i < store->queries.size(); ++i)
+            if (store->queries[i].first == 1)
+                return true;
+        return false;
+    }));
+    std::lock_guard<std::mutex> lock(store->mutex);
+    CHECK(store->detailsCalls == std::vector<std::string>{"c1", "c1"});
+}
