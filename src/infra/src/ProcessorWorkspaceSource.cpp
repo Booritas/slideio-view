@@ -5,7 +5,7 @@
 // with the same toolchain, so the warning carries no risk here.
 #if defined(_MSC_VER)
 #pragma warning(push)
-#pragma warning(disable : 4251)
+#pragma warning(disable : 4251 4275)
 #endif
 #include <slideio/processor/config/configuration.hpp>
 #include <slideio/processor/core/flow.hpp>
@@ -16,6 +16,8 @@
 #include <slideio/processor/core/object_record.hpp>
 #include <slideio/processor/core/provenance.hpp>
 #include <slideio/processor/storage/annotation_store.hpp>
+#include <slideio/processor/core/error.hpp>
+#include <slideio/processor/storage/event_journal.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/object_store.hpp>
 #include <slideio/processor/storage/stage_state_reader.hpp>
@@ -31,8 +33,10 @@
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace slideio::viewer::infra
 {
@@ -121,6 +125,122 @@ auto guarded(const std::string& what, Body&& body) -> decltype(body())
     }
 }
 
+const char* const kStoreFileName = "workspace.store";
+
+core::ResultsEventKind stageEventKind(sp::StageStatus status)
+{
+    switch (status) {
+    case sp::StageStatus::Running:
+        return core::ResultsEventKind::StageRunning;
+    case sp::StageStatus::Complete:
+        return core::ResultsEventKind::StageComplete;
+    case sp::StageStatus::Failed:
+        return core::ResultsEventKind::StageFailed;
+    default:
+        return core::ResultsEventKind::Other;
+    }
+}
+
+/// Maps a journal event to the viewer's vocabulary, reading names through `store`.
+core::ResultsEvent toResultsEvent(const sp::Event& event, sp::Store& store)
+{
+    core::ResultsEvent result;
+    result.sequence = event.sequence();
+    if (event.stage().isValid()) {
+        result.stage = store.stageStates().name(event.stage());
+    }
+    const auto layerName = [&](sp::LayerId layer) { return std::string(store.layers().name(layer)); };
+    const auto writtenLayers = [&] {
+        const sp::StageId stage = event.stage();
+        if (!stage.isValid()) {
+            return;
+        }
+        sp::StageStateReader& stages = store.stageStates();
+        for (int32_t i = 0; i < stages.writtenLayerCount(stage); ++i) {
+            result.layers.push_back(layerName(stages.writtenLayerAt(stage, i)));
+        }
+    };
+    switch (event.kind()) {
+    case sp::EventKind::LayerDeclared:
+        result.kind = core::ResultsEventKind::LayerDeclared;
+        result.layers.push_back(layerName(event.layer()));
+        break;
+    case sp::EventKind::LayerDropped:
+        result.kind = core::ResultsEventKind::LayerDropped;
+        result.layers.push_back(layerName(event.layer()));
+        break;
+    case sp::EventKind::ObjectsAdded:
+        result.kind = core::ResultsEventKind::ObjectsAdded;
+        result.objectCount = event.objectCount();
+        result.layers.push_back(layerName(event.layer()));
+        break;
+    case sp::EventKind::LabelAdded:
+        result.kind = core::ResultsEventKind::LabelAdded;
+        break;
+    case sp::EventKind::ObjectsAnnotated:
+        result.kind = core::ResultsEventKind::ObjectsAnnotated;
+        break;
+    case sp::EventKind::StageStateChanged:
+        result.kind = stageEventKind(event.stageStatus());
+        if (result.kind != core::ResultsEventKind::Other) {
+            writtenLayers();
+        }
+        break;
+    case sp::EventKind::StageDiscarded:
+        result.kind = core::ResultsEventKind::StageDiscarded;
+        result.objectCount = event.objectCount();
+        writtenLayers();
+        break;
+    default:
+        break; // edges and rasters
+    }
+    return result;
+}
+
+/// A cursor on a store's journal. It owns its own read-only connection, because a cursor is
+/// thread-confined, and keeps the store alive beside it.
+class JournalWatch : public core::ResultsWatch
+{
+public:
+    JournalWatch(std::string directory, int64_t fromSequence) : m_directory(std::move(directory))
+    {
+        try {
+            const std::filesystem::path path = std::filesystem::u8path(m_directory) / kStoreFileName;
+            m_store = sp::Store::open(path.u8string().c_str(), sp::OpenMode::ReadOnly, sp::Configuration());
+            m_cursor = m_store->events().subscribe(fromSequence);
+        } catch (const sp::InvalidArgumentError& e) {
+            throw core::ResultsLostPosition(failure(e));
+        } catch (const std::exception& e) {
+            throw core::ResultsError(failure(e));
+        }
+    }
+
+    bool next(int timeoutMs, core::ResultsEvent& out) override
+    {
+        try {
+            if (!m_cursor->next(timeoutMs)) {
+                return false;
+            }
+            out = toResultsEvent(m_cursor->current(), *m_store);
+            return true;
+        } catch (const sp::InvalidArgumentError& e) {
+            throw core::ResultsLostPosition(failure(e));
+        } catch (const std::exception& e) {
+            throw core::ResultsError(failure(e));
+        }
+    }
+
+private:
+    std::string failure(const std::exception& e) const
+    {
+        return "cannot watch the results store in " + m_directory + ": " + e.what();
+    }
+
+    std::string m_directory;
+    sp::StorePtr m_store;
+    sp::EventCursorPtr m_cursor;
+};
+
 } // namespace
 
 struct ProcessorWorkspaceSource::Impl
@@ -135,6 +255,8 @@ struct ProcessorWorkspaceSource::Impl
     std::string directory;
     sp::StorePtr store;
     core::ResultsProvenance provenance;
+    /// The journal's newest sequence, read before the layers: a watch resumes above it.
+    int64_t journalPosition = 0;
     /// Read once by the first open; a sibling shares it rather than reading it again.
     std::shared_ptr<const std::vector<Layer>> layers;
 
@@ -211,7 +333,7 @@ void ProcessorWorkspaceSource::Impl::readLayers()
 
 void ProcessorWorkspaceSource::Impl::openStore()
 {
-    const std::filesystem::path path = std::filesystem::u8path(directory) / "workspace.store";
+    const std::filesystem::path path = std::filesystem::u8path(directory) / kStoreFileName;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {
         throw core::ResultsError("no workspace.store in " + directory);
@@ -307,6 +429,8 @@ std::unique_ptr<ProcessorWorkspaceSource> ProcessorWorkspaceSource::open(const s
     impl->openStore();
 
     guarded("cannot read the results store in " + workspaceDirectory, [&] {
+        // Before the layers: an event committed between the two reads is then seen again, never missed.
+        impl->journalPosition = impl->store->events().newestSequence();
         const sp::Provenance provenance = impl->store->provenance();
         impl->provenance.slidePath = provenance.slideId();
         impl->provenance.scene = provenance.sceneIndex();
@@ -326,6 +450,14 @@ std::function<std::unique_ptr<core::ResultsSource>()> ProcessorWorkspaceSource::
         impl->layers = layers;
         impl->openStore();
         return std::unique_ptr<ProcessorWorkspaceSource>(new ProcessorWorkspaceSource(std::move(impl)));
+    };
+}
+
+core::WatchFactory ProcessorWorkspaceSource::watcher() const
+{
+    return [directory = m_impl->directory,
+            position = m_impl->journalPosition]() -> std::unique_ptr<core::ResultsWatch> {
+        return std::make_unique<JournalWatch>(directory, position);
     };
 }
 

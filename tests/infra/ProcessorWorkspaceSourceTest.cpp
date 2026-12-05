@@ -8,9 +8,14 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 using slideio::viewer::core::Rect;
 using slideio::viewer::core::ResultsError;
+using slideio::viewer::core::ResultsEvent;
+using slideio::viewer::core::ResultsEventKind;
+using slideio::viewer::core::ResultsLostPosition;
+using slideio::viewer::core::ResultsWatch;
 using slideio::viewer::infra::ProcessorWorkspaceSource;
 using slideio::viewer::test::ProcessorFixture;
 
@@ -335,4 +340,144 @@ TEST_CASE("ProcessorWorkspaceSourceTest: FailedOutranksRunning", "[infra][Proces
     fixture->setNucleiRunning(1);
     auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
     CHECK(source->layers().at(kNuclei).stageState == "failed");
+}
+
+namespace
+{
+
+std::vector<ResultsEvent> drain(ResultsWatch& watch)
+{
+    std::vector<ResultsEvent> events;
+    ResultsEvent event;
+    while (watch.next(1000, event)) {
+        events.push_back(event);
+    }
+    return events;
+}
+
+} // namespace
+
+TEST_CASE("ProcessorWorkspaceSourceTest: WatcherIsOfferedByDefault", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    CHECK(static_cast<bool>(source->watcher()));
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: WatcherStartsAtOpenPosition", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    fixture->addNucleus(500, 900);
+    auto watch = source->watcher()();
+    REQUIRE(watch);
+    const auto events = drain(*watch);
+
+    std::vector<ResultsEventKind> kinds;
+    for (const auto& e : events) {
+        CHECK(e.stage == "segment-nuclei-extra-1");
+        kinds.push_back(e.kind);
+    }
+    const auto at = [&](ResultsEventKind kind) {
+        return std::find(kinds.begin(), kinds.end(), kind) - kinds.begin();
+    };
+    const auto size = static_cast<std::ptrdiff_t>(kinds.size());
+    REQUIRE(at(ResultsEventKind::StageRunning) < size);
+    REQUIRE(at(ResultsEventKind::ObjectsAdded) < size);
+    REQUIRE(at(ResultsEventKind::StageComplete) < size);
+    CHECK(at(ResultsEventKind::StageRunning) < at(ResultsEventKind::ObjectsAdded));
+    CHECK(at(ResultsEventKind::ObjectsAdded) < at(ResultsEventKind::StageComplete));
+    for (const auto& e : events) {
+        if (e.kind == ResultsEventKind::ObjectsAdded) {
+            CHECK(e.objectCount == 1);
+            CHECK(e.layers == std::vector<std::string>{"nuclei"});
+        }
+        if (e.kind == ResultsEventKind::StageComplete) {
+            CHECK(e.layers == std::vector<std::string>{"nuclei"});
+        }
+    }
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: TimeoutReturnsFalse", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    auto watch = source->watcher()();
+    ResultsEvent event;
+    CHECK_FALSE(watch->next(50, event));
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: RerunDiscardsThenRewrites", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    auto watch = source->watcher()();
+    fixture->rerunNucleiStage();
+    const auto events = drain(*watch);
+
+    std::vector<ResultsEventKind> kinds;
+    int64_t added = 0;
+    int64_t discarded = 0;
+    for (const auto& e : events) {
+        CHECK(e.stage == "segment-nuclei");
+        CHECK(e.layers == std::vector<std::string>{"nuclei"});
+        if (e.kind == ResultsEventKind::StageDiscarded) {
+            discarded += e.objectCount; // objects, edges and annotations each journal a discard
+        }
+        if (e.kind == ResultsEventKind::ObjectsAdded) {
+            added += e.objectCount;
+        }
+        if (kinds.empty() || kinds.back() != e.kind) {
+            kinds.push_back(e.kind);
+        }
+    }
+    CHECK(kinds == std::vector<ResultsEventKind>{ResultsEventKind::StageRunning, ResultsEventKind::StageDiscarded,
+                                                 ResultsEventKind::ObjectsAdded, ResultsEventKind::StageComplete});
+    CHECK(discarded == 30);
+    CHECK(added == 30);
+
+    // A fresh open reads the layer as before: 30 objects and the tumour row label. The stroma assertion is
+    // the classify stage's and went with the old object ids.
+    auto fresh = ProcessorWorkspaceSource::open(tempPath(temporary));
+    const auto layers = fresh->layers();
+    REQUIRE(layers.size() > static_cast<size_t>(kNuclei));
+    CHECK(layers[kNuclei].objectCount == 30);
+    CHECK(classIndex(*fresh, kNuclei, "tumour") >= 0);
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: LayerDeclaredNamesTheLayer", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    auto watch = source->watcher()();
+    fixture->addEmptyLayer("later");
+    const auto events = drain(*watch);
+    const auto declared = std::find_if(events.begin(), events.end(), [](const ResultsEvent& e) {
+        return e.kind == ResultsEventKind::LayerDeclared;
+    });
+    REQUIRE(declared != events.end());
+    CHECK(declared->layers == std::vector<std::string>{"later"});
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: TruncatedPositionIsLost", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    auto watch = source->watcher()();
+    fixture->addNucleus(500, 900);
+    fixture->truncateJournalBelow(fixture->newestSequence() + 1);
+    ResultsEvent event;
+    CHECK_THROWS_AS(watch->next(100, event), ResultsLostPosition);
 }
