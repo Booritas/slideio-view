@@ -481,3 +481,18 @@ TEST_CASE("ProcessorWorkspaceSourceTest: TruncatedPositionIsLost", "[infra][Proc
     ResultsEvent event;
     CHECK_THROWS_AS(watch->next(100, event), ResultsLostPosition);
 }
+
+TEST_CASE("ProcessorWorkspaceSourceTest: SiblingWatcherStartsAtOpenPosition", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    const auto sibling = source->sibling()();
+    REQUIRE(sibling != nullptr);
+    const auto watcher = sibling->watcher();
+    REQUIRE(watcher);
+    auto watch = watcher();
+    ResultsEvent event;
+    CHECK_FALSE(watch->next(50, event));   // nothing the fixture wrote before the open is replayed
+}

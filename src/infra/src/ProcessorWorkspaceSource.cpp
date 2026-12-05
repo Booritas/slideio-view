@@ -441,13 +441,14 @@ std::unique_ptr<ProcessorWorkspaceSource> ProcessorWorkspaceSource::open(const s
 
 std::function<std::unique_ptr<core::ResultsSource>()> ProcessorWorkspaceSource::sibling() const
 {
-    return [directory = m_impl->directory, provenance = m_impl->provenance,
+    return [directory = m_impl->directory, provenance = m_impl->provenance, journalPosition = m_impl->journalPosition,
             layers = m_impl->layers]() -> std::unique_ptr<core::ResultsSource> {
         // Opens the store and nothing more: no provenance read, no per-label counts.
         auto impl = std::make_unique<Impl>();
         impl->directory = directory;
         impl->provenance = provenance;
         impl->layers = layers;
+        impl->journalPosition = journalPosition;   // so its watcher() never replays from the start
         impl->openStore();
         return std::unique_ptr<ProcessorWorkspaceSource>(new ProcessorWorkspaceSource(std::move(impl)));
     };

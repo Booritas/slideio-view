@@ -47,11 +47,14 @@ namespace slideio::viewer::app
 ///
 /// When the tracker says a refresh is due (a stage finished, the layer list
 /// changed), the watch thread opens a new source and reads its layers, then
-/// posts the refresh. On the UI thread a layer whose name and counts are
-/// unchanged and whose scan had finished keeps its answer, view and overview
-/// grid; every other layer starts afresh, is scanned when over budget and is
-/// queried over the last view; a refreshed layer that is still updating holds
-/// no objects until its update ends. The refresh renews the query generation
+/// posts the refresh; no live update is posted while one is due, so a finished
+/// layer stays dimmed until its refresh lands. On the UI thread a layer whose
+/// name and counts are unchanged and whose scan had finished keeps its answer,
+/// view and overview grid, and so does a layer still updating, by name alone,
+/// since its counts mean nothing mid-run; every other layer starts afresh, is
+/// scanned when over budget and is queried over the last view. A layer running
+/// at attach or after a lost position is seeded without a stage name, and ends
+/// when a completion or failure names it. The refresh renews the query generation
 /// only, so the watch goes on. A lost journal position refreshes every layer
 /// and watches the new source. A refresh that cannot read the store is a watch
 /// error: the watch is dropped, it reads Unavailable, and the old layers keep
@@ -121,6 +124,8 @@ public:
     /// Updating layers are posted at most once per this interval; a change
     /// still pending when next() times out is posted then.
     static constexpr int kLiveCoalesceMs = 250;
+    /// The reason a refresh after a lost journal position is given.
+    static constexpr const char* kLostPositionReason = "journal position lost";
 
     enum class LayerMode { Hidden, Outlines, Overview, BuildingOverview };
     struct LayerState
@@ -175,8 +180,10 @@ public:
     void setOnError(std::function<void(const std::string&)> callback);
     /// After a refresh, when the layer list or a legend changed.
     void setOnLayersChanged(std::function<void()> callback);
-    /// After each applied refresh, with the indices into layers() it refreshed.
-    void setOnRefreshed(std::function<void(const std::vector<int>& refreshedLayers)> callback);
+    /// After each applied refresh, with the indices into layers() it refreshed
+    /// and why it ran: the tracker's reasons, or "journal position lost".
+    void setOnRefreshed(
+        std::function<void(const std::vector<int>& refreshedLayers, const std::string& reason)> callback);
 
 private:
     struct QueryJob
@@ -332,7 +339,7 @@ private:
     std::function<void()> m_onChanged;
     std::function<void(const std::string&)> m_onError;
     std::function<void()> m_onLayersChanged;
-    std::function<void(const std::vector<int>&)> m_onRefreshed;
+    std::function<void(const std::vector<int>&, const std::string&)> m_onRefreshed;
 
     // Shared with the workers.
     std::atomic<uint64_t> m_generation{0};
