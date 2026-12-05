@@ -88,6 +88,12 @@ const std::optional<core::ResultDetails> kNoDetails{};
 /// opened: the journal holds no event that names their stage for the watch.
 constexpr const char* kRunningAtAttach = "<running at attach>";
 
+/// A lost position at the watch's open is recovered once: the recovery
+/// re-subscribes from a position read moments earlier, so a second
+/// consecutive loss there is not a truncation worth chasing, and without a
+/// bound the loop would open a store and post a full refresh on every pass.
+constexpr int kOpenLossLimit = 2;
+
 /// Scan progress is posted when it has advanced by at least this much.
 constexpr double kProgressStep = 0.01;
 
@@ -724,8 +730,23 @@ void ResultsOverlayService::runWatch(WatchJob& job)
     using Clock = std::chrono::steady_clock;
     const uint64_t attachGeneration = job.attachGeneration;
     // A lost position renews the job; the next pass watches the refreshed source.
+    int openLosses = 0;   // consecutive lost positions at the open
     for (;;) {
-        const std::unique_ptr<core::ResultsWatch> watch = job.watchFactory();   // the watch thread's own
+        std::unique_ptr<core::ResultsWatch> watch;   // the watch thread's own
+        try {
+            watch = job.watchFactory();
+            openLosses = 0;
+        } catch (const core::ResultsLostPosition& e) {
+            // Truncated past the position before the watch even opened: the
+            // same recovery as a loss found by next(), but only once in a row.
+            if (++openLosses >= kOpenLossLimit) {
+                postUnavailable(attachGeneration, e.what());
+                return;
+            }
+            if (!onLostPosition(job))
+                return;
+            continue;
+        }
         if (!watch)
             throw core::ResultsError("cannot watch results");
 
@@ -886,7 +907,9 @@ void ResultsOverlayService::applyRefresh(Refresh& refresh)
             plan[n].carryFrom = static_cast<int>(old - m_layers.begin());
         }
     }
-    const bool listChanged = core::resultLayerListChanged(m_layers, refresh.layers);
+    // Counts and the stage badge are on the rows too: a count-only change or a
+    // layer turning stale or failed must rebuild them as well.
+    const bool rowsChanged = core::resultLayerRowsChanged(m_layers, refresh.layers);
     const std::optional<core::ResultObject> selected = remapSelection(refresh.layers);
     const std::optional<std::string> selectedId = m_selectedId;
 
@@ -968,7 +991,7 @@ void ResultsOverlayService::applyRefresh(Refresh& refresh)
         m_lastQueried = view;
     }
 
-    if (listChanged && m_onLayersChanged)
+    if (rowsChanged && m_onLayersChanged)
         m_onLayersChanged();
     if (m_onRefreshed)
         m_onRefreshed(refreshed, refresh.request.reason);

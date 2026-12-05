@@ -85,6 +85,8 @@ struct FakeStore
 
     bool offerWatcher = false;          // sources offer watcher()
     std::string watchFactoryError;      // non-empty: the watch factory throws it
+    std::string watchFactoryLost;       // non-empty: the next watch factory call throws ResultsLostPosition once
+    bool watchFactoryLostAlways = false; // with watchFactoryLost: every watch factory call throws it
     std::string nextError;              // non-empty: a watch's next() throws it
     std::string lostPosition;           // non-empty: the next next() throws ResultsLostPosition once
     std::string factoryError;           // non-empty: the factory throws it
@@ -298,6 +300,12 @@ public:
                 std::lock_guard<std::mutex> lock(store->mutex);
                 if (!store->watchFactoryError.empty())
                     throw core::ResultsError(store->watchFactoryError);
+                if (!store->watchFactoryLost.empty()) {
+                    const std::string message = store->watchFactoryLost;
+                    if (!store->watchFactoryLostAlways)
+                        store->watchFactoryLost.clear();
+                    throw core::ResultsLostPosition(message);
+                }
                 ++store->watchesOpened;
             }
             store->cv.notify_all();
@@ -1606,6 +1614,29 @@ TEST_CASE("NewLayerAppearsWithDefaultView", "[ResultsOverlayService]")
     CHECK(layersChanged == 1);
 }
 
+TEST_CASE("CountOrStageStateChangeRebuildsRows", "[ResultsOverlayService]")
+{
+    // An unclassified layer whose count changes, and another that turns stale:
+    // neither changes a name or a legend, but both change what a row shows.
+    auto store = refreshableStore();
+    auto changed = store->layers;
+    changed[0].objectCount += 1;
+    changed[1].stageState = "stale";
+    store->layersPerOpen = {store->layers, changed};
+    UiQueue ui;
+    Service service(ui.poster());
+    int layersChanged = 0;
+    int refreshes = 0;
+    service.setOnLayersChanged([&] { ++layersChanged; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
+    attachShown(service, ui, store);
+
+    store->push(stageEvent(Kind::StageComplete, "seg", {store->layers[0].name}));
+    REQUIRE(ui.drainUntil([&] { return refreshes == 1; }));
+    CHECK(layersChanged == 1);
+    CHECK(service.layers()[1].stageState == "stale");
+}
+
 TEST_CASE("ClassChangeRefreshesClassifiedLayer", "[ResultsOverlayService]")
 {
     auto store = refreshableStore();
@@ -1756,6 +1787,53 @@ TEST_CASE("LostPositionRefreshesEverything", "[ResultsOverlayService]")
     // The new watch is live: an event on it is seen.
     store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
     REQUIRE(ui.drainUntil([&] { return service.layerState(1).updating; }));
+}
+
+TEST_CASE("LostPositionWhenOpeningWatchRefreshesEverything", "[ResultsOverlayService]")
+{
+    // The journal was truncated past the position before the watch opened:
+    // the same recovery as a loss found by next(), not Unavailable.
+    auto store = refreshableStore();
+    store->watchFactoryLost = "truncated";
+    UiQueue ui;
+    Service service(ui.poster());
+    std::vector<std::string> reasons;
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string& reason) { reasons.push_back(reason); });
+    attachShown(service, ui, store);
+
+    REQUIRE(ui.drainUntil([&] { return reasons.size() == 1; }));
+    CHECK(reasons[0] == "journal position lost");
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    ui.drain();
+    CHECK(service.liveState() == Live::Watching);
+
+    store->push(stageEvent(Kind::StageRunning, "seg", {store->layers[0].name}));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).updating; }));
+}
+
+TEST_CASE("RepeatedLostPositionWhenOpeningWatchReadsUnavailable", "[ResultsOverlayService]")
+{
+    // The recovery re-subscribes from a position read moments earlier, so a
+    // second consecutive loss at the open cannot be a real truncation race
+    // worth chasing: the watch gives up after one recovery instead of opening
+    // a store and posting a full refresh on every pass.
+    auto store = refreshableStore();
+    store->watchFactoryLost = "truncated";
+    store->watchFactoryLostAlways = true;
+    UiQueue ui;
+    Service service(ui.poster());
+    int refreshes = 0;
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
+    service.attach(factoryFor(store), kScene);   // no watch ever opens, so not attachShown
+
+    REQUIRE(ui.drainUntil([&] { return service.liveState() == Live::Unavailable; }));
+    CHECK(service.liveUnavailableReason() == "truncated");
+    CHECK(service.attached());
+    CHECK(refreshes == 1);   // one recovery was tried, then it gave up
+    CHECK(store->watchesOpened == 0);
+    // Nothing keeps trying: no further refresh arrives.
+    ui.drain();
+    CHECK(refreshes == 1);
 }
 
 TEST_CASE("RefreshSourceErrorMakesUnavailable", "[ResultsOverlayService]")
