@@ -42,6 +42,9 @@ public:
     /// Opens the same store again, sharing this source's layer list and class
     /// mapping: no provenance read and no per-label counting, so it is cheap.
     std::function<std::unique_ptr<core::ResultsSource>()> sibling() const override;
+    /// A factory for watches that resume at the journal position read at open(). Each call opens its own
+    /// read-only connection on the calling thread, and the watch is then used from that thread only.
+    core::WatchFactory watcher() const override;
 
 private:
     struct Impl;
