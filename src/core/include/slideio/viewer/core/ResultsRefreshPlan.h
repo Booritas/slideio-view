@@ -27,4 +27,10 @@ struct ResultsRefreshStep
 [[nodiscard]] bool resultLayerListChanged(const std::vector<ResultLayerInfo>& oldLayers,
                                           const std::vector<ResultLayerInfo>& newLayers);
 
+/// True when the Results tab's rows would read differently: resultLayerListChanged, or any layer's
+/// object count, unclassified count or stage state differs. The rows show all three, so a refresh
+/// that changes only one of them must still rebuild them.
+[[nodiscard]] bool resultLayerRowsChanged(const std::vector<ResultLayerInfo>& oldLayers,
+                                          const std::vector<ResultLayerInfo>& newLayers);
+
 } // namespace slideio::viewer::core

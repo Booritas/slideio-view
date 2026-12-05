@@ -58,4 +58,20 @@ bool resultLayerListChanged(const std::vector<ResultLayerInfo>& oldLayers, const
     return false;
 }
 
+bool resultLayerRowsChanged(const std::vector<ResultLayerInfo>& oldLayers, const std::vector<ResultLayerInfo>& newLayers)
+{
+    if (resultLayerListChanged(oldLayers, newLayers)) {
+        return true;
+    }
+    for (size_t i = 0; i < oldLayers.size(); ++i) {
+        const ResultLayerInfo& a = oldLayers[i];
+        const ResultLayerInfo& b = newLayers[i];
+        if (a.objectCount != b.objectCount || a.unclassifiedCount != b.unclassifiedCount
+            || a.stageState != b.stageState) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace slideio::viewer::core

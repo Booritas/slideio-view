@@ -178,7 +178,8 @@ public:
     void setOnChanged(std::function<void()> callback);
     /// A source error on a worker: posted; the service detaches, then calls it.
     void setOnError(std::function<void(const std::string&)> callback);
-    /// After a refresh, when the layer list or a legend changed.
+    /// After a refresh, when the layer list, a legend, or a layer's counts or
+    /// stage state changed: anything the Results tab's rows show.
     void setOnLayersChanged(std::function<void()> callback);
     /// After each applied refresh, with the indices into layers() it refreshed
     /// and why it ran: the tracker's reasons, or "journal position lost".

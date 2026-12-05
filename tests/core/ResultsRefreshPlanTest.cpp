@@ -114,3 +114,23 @@ TEST_CASE("ListUnchangedOnCountOnly")
     CHECK_FALSE(resultLayerListChanged({layer("a", 5, {{"x", 5}})}, {layer("a", 5, {{"x", 5}})}));
     CHECK_FALSE(resultLayerListChanged({layer("a", 5)}, {layer("a", 9, {}, 2, "stale")}));
 }
+
+TEST_CASE("RowsChangedOnCountUnclassifiedOrStageState")
+{
+    CHECK(resultLayerRowsChanged({layer("a", 5)}, {layer("a", 9)}));
+    CHECK(resultLayerRowsChanged({layer("a", 5, {}, 1)}, {layer("a", 5, {}, 2)}));
+    CHECK(resultLayerRowsChanged({layer("a", 5)}, {layer("a", 5, {}, 0, "stale")}));
+    CHECK(resultLayerRowsChanged({layer("a", 5, {}, 0, "running")}, {layer("a", 5, {}, 0, "failed")}));
+}
+
+TEST_CASE("RowsChangedWhenListChanged")
+{
+    CHECK(resultLayerRowsChanged({layer("a", 1)}, {layer("b", 1)}));
+    CHECK(resultLayerRowsChanged({layer("a", 5, {{"x", 5}})}, {layer("a", 5, {{"x", 4}})}));
+}
+
+TEST_CASE("RowsUnchangedWhenEveryShownFieldIsEqual")
+{
+    CHECK_FALSE(resultLayerRowsChanged({layer("a", 5, {{"x", 5}}, 1, "stale")},
+                                       {layer("a", 5, {{"x", 5}}, 1, "stale")}));
+}
