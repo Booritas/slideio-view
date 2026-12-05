@@ -2,7 +2,9 @@
 
 #include "slideio/viewer/core/OverviewGrid.h"
 #include "slideio/viewer/core/ResultsAttachment.h"
+#include "slideio/viewer/core/ResultsChangeTracker.h"
 #include "slideio/viewer/core/ResultsSource.h"
+#include "slideio/viewer/core/ResultsWatch.h"
 #include "slideio/viewer/core/Types.h"
 
 #include <atomic>
@@ -32,6 +34,16 @@ namespace slideio::viewer::app
 /// Each posted task carries the attach generation it was made for and does nothing once detach(), reload(), attach() or the
 /// destructor has run since. The Poster must queue the task, never run it
 /// synchronously, and must not call back into the service.
+///
+/// A third worker thread watches the store's event journal when the source
+/// attach() or reload() opened offers a watcher(). It opens the watch on its
+/// own thread, waits in next() at most kWatchWaitMs at a time, feeds every
+/// event to a core::ResultsChangeTracker it owns, and posts the updating
+/// layers at most once per kLiveCoalesceMs. Its job and its posts are gated by
+/// a second counter, bumped by attach(), reload() and detach() only, so a
+/// refresh that renews the query generation does not stop the watch. A layer
+/// that is updating is not queried: its held objects stay, recounted as the
+/// view moves, and a selection on it is suspended until it stops updating.
 class ResultsOverlayService
 {
 public:
@@ -84,6 +96,20 @@ public:
     /// more than this factor is a zoom, and is queried again.
     static constexpr double kZoomRequeryFactor = 1.25;
 
+    /// Off: the source offers no watch. Unavailable: the watch could not be
+    /// opened or failed; the overlay stays attached and keeps answering.
+    enum class LiveState { Off, Watching, Unavailable };
+    [[nodiscard]] LiveState liveState() const;
+    /// The watch error's message while Unavailable, else empty.
+    [[nodiscard]] const std::string& liveUnavailableReason() const;
+
+    /// The watch thread waits in next() at most this long, so it notices a
+    /// detach or the destructor within it.
+    static constexpr int kWatchWaitMs = 250;
+    /// Updating layers are posted at most once per this interval; a change
+    /// still pending when next() times out is posted then.
+    static constexpr int kLiveCoalesceMs = 250;
+
     enum class LayerMode { Hidden, Outlines, Overview, BuildingOverview };
     struct LayerState
     {
@@ -96,6 +122,11 @@ public:
         /// object count was over budget). False: BuildingOverview never ends
         /// until a Reload.
         bool scanQueued = false;
+        /// A running stage is writing this layer: it is not queried, and its
+        /// held objects are what is drawn.
+        bool updating = false;
+        /// Objects written to it by the running stages so far, when known.
+        std::optional<int64_t> written;
     };
     const LayerState& layerState(int layer) const;
 
@@ -114,11 +145,17 @@ public:
 
     /// Hit-tests the visible Outlines layers, highest index first; within a
     /// layer the last visible object containing the point wins. Requests its
-    /// details on the query thread. A miss clears the selection.
+    /// details on the query thread. Updating layers are skipped: a point that
+    /// hits only objects of updating layers changes nothing and returns
+    /// nullopt. Any other miss clears the selection.
     std::optional<std::string> selectAt(core::PointF slidePoint);
     void clearSelection();
     const std::optional<std::string>& selectedId() const;
+    /// Empty while the selection is suspended.
     const std::optional<core::ResultDetails>& selectedDetails() const;
+    /// The selected object's layer became updating: selectedId() still names
+    /// it, its details are dropped.
+    [[nodiscard]] bool selectionSuspended() const;
 
     /// Called on the UI thread after each applied posted update.
     void setOnChanged(std::function<void()> callback);
@@ -156,6 +193,13 @@ private:
         core::Rect<double> sceneRect;
         std::vector<ScanLayer> layers;   ///< largest first
     };
+    struct WatchJob
+    {
+        uint64_t attachGeneration = 0;
+        core::WatchFactory watchFactory;
+        SourceFactory sourceFactory;      ///< opens a full source on the store
+        std::vector<std::string> seed;    ///< layers whose stage was running at attach or reload
+    };
     struct LayerData
     {
         LayerState state;
@@ -169,19 +213,37 @@ private:
     void queryLoop();
     void scanLoop();
     void runScan(const ScanJob& job);
+    void watchLoop();
+    void runWatch(WatchJob& job);
+    /// The tracker has a refresh due; called on the watch thread.
+    void onRefreshDue(WatchJob& job, core::ResultsRefreshRequest request);
+    /// The journal no longer holds the watch's position; the watch is dropped.
+    /// Called on the watch thread.
+    void onLostPosition(WatchJob& job);
     bool current(uint64_t generation) const;
+    bool currentAttach(uint64_t attachGeneration) const;
     /// Posts `apply` to the UI thread unless `generation` is stale.
     void post(uint64_t generation, std::function<void()> apply);
     void postError(uint64_t generation, const std::string& message);
+    /// Posts `apply` to the UI thread unless `attachGeneration` is stale.
+    void postWatch(uint64_t attachGeneration, std::function<void()> apply);
+    void postUnavailable(uint64_t attachGeneration, const std::string& message);
 
     void startGeneration(std::shared_ptr<core::ResultsSource> source, std::vector<core::ResultLayerInfo> layers,
                          SourceFactory scanFactory);
+    /// Bumps the attach generation and starts a watch job when `watcher` is
+    /// not empty; marks the layers whose stage is running as updating.
+    void startWatch(core::WatchFactory watcher);
+    /// Applies the updating layers the watch thread posted.
+    void applyLive(const std::vector<core::ResultsLayerLive>& live);
+    bool updating(std::size_t layer) const;
     bool canReuse(const core::Rect<double>& view) const;
-    /// Reuses the last answers for `view` when canReuse, else queries it.
-    /// True when a reuse changed an inView count; the caller notifies.
+    /// Reuses the last answers for `view` when canReuse, else queries it and
+    /// recounts the updating layers' held objects over it.
+    /// True when a count changed; the caller notifies.
     bool followView(const core::Rect<double>& view);
     /// True when a count changed. Does not notify.
-    bool recountInView(const core::Rect<double>& view);
+    bool recountInView(const core::Rect<double>& view, bool updatingOnly = false);
     void issueQuery(const core::Rect<double>& view);
     void requestDetails(const std::string& objectId);
     void startScans();
@@ -209,11 +271,16 @@ private:
     std::optional<std::string> m_selectedId;
     std::optional<core::ResultObject> m_selectedObject;
     std::optional<core::ResultDetails> m_selectedDetails;
+    bool m_selectionSuspended = false;
+    LiveState m_liveState = LiveState::Off;
+    std::string m_liveReason;
     std::function<void()> m_onChanged;
     std::function<void(const std::string&)> m_onError;
 
     // Shared with the workers.
     std::atomic<uint64_t> m_generation{0};
+    /// Bumped by attach, reload and detach only; gates the watch and its posts.
+    std::atomic<uint64_t> m_attachGeneration{0};
     std::atomic<bool> m_stopping{false};
     std::mutex m_postMutex;   ///< generation bumps and posts are serialised
 
@@ -226,8 +293,13 @@ private:
     std::condition_variable m_scanCv;
     std::optional<ScanJob> m_scanJob;
 
+    std::mutex m_watchMutex;
+    std::condition_variable m_watchCv;
+    std::optional<WatchJob> m_watchJob;
+
     std::thread m_queryThread;
     std::thread m_scanThread;
+    std::thread m_watchThread;
 };
 
 } // namespace slideio::viewer::app
