@@ -36,6 +36,22 @@ public:
     /// Writes one more 10x10 nucleus at (x, y) under a new completed stage.
     void addNucleus(long long x, long long y);
 
+    /// A new stage "segment-nuclei-run-<k>" writing nuclei: Running, then `inFlightObjects` 10x10 squares
+    /// at y = 900, x = 100 + 20i, flushed and left Running.
+    void setNucleiRunning(int inFlightObjects);
+    /// Completes / fails the stage setNucleiRunning made (failing discards its output first).
+    void completeRunningNucleiStage();
+    void failRunningNucleiStage();
+    /// On "segment-nuclei": Running, discard its output, re-emit the same 30 squares, flush, Complete.
+    void rerunNucleiStage();
+    /// A semantic layer and a stage writing it: Failed after its 5 squares were discarded.
+    void addFailedLayer(const char* name);
+    /// A semantic layer and a Pending stage writing it, with no objects.
+    void addEmptyLayer(const char* name);
+    /// The event journal's newest sequence and a truncation below one.
+    long long newestSequence() const;
+    void truncateJournalBelow(long long sequence);
+
 private:
     struct Impl;
     explicit ProcessorFixture(std::unique_ptr<Impl> impl);

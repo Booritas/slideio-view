@@ -163,15 +163,20 @@ void ProcessorWorkspaceSource::Impl::readLayers()
         if (id == pixel || registry.isDropped(id)) {
             continue;
         }
-        const int64_t objectCount = objects.objectCountInLayer(id);
-        if (objectCount <= 0) {
+        // Completed objects only: a running stage's in-flight objects are invisible to queries, and a failed
+        // stage's output was discarded, so the count would disagree with the legend either way.
+        sp::ObjectQuery countQuery;
+        countQuery.layer(id);
+        const int64_t objectCount = objects.count(countQuery);
+        const std::string state = stageStateOf(id);
+        if (objectCount <= 0 && state != "running" && state != "failed") {
             continue;
         }
         Layer layer;
         layer.id = id;
         layer.info.name = registry.name(id);
         layer.info.objectCount = objectCount;
-        layer.info.stageState = stageStateOf(id);
+        layer.info.stageState = state;
 
         // The store keeps no per-layer label listing: count every vocabulary label
         // (the count matches the effective label set, asserted labels included).
@@ -224,12 +229,18 @@ std::string ProcessorWorkspaceSource::Impl::stageStateOf(sp::LayerId layer) cons
     const sp::LayerRegistry& registry = store->layers();
     sp::StageStateReader& stages = store->stageStates();
     bool stale = false;
+    bool running = false;
     for (int32_t i = 0; i < registry.writerStageCount(layer); ++i) {
         const sp::StageId stage = registry.writerStageAt(layer, i);
-        if (stages.status(stage) == sp::StageStatus::Failed) {
+        const sp::StageStatus status = stages.status(stage);
+        if (status == sp::StageStatus::Failed) {
             return "failed";
         }
+        running = running || status == sp::StageStatus::Running;
         stale = stale || stages.isStale(stage);
+    }
+    if (running) {
+        return "running";
     }
     return stale ? "stale" : "";
 }

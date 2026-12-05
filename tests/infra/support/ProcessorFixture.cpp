@@ -7,6 +7,8 @@
 #include <slideio/processor/core/object_record.hpp>
 #include <slideio/processor/core/provenance.hpp>
 #include <slideio/processor/storage/annotation_store.hpp>
+#include <slideio/processor/storage/edge_store.hpp>
+#include <slideio/processor/storage/event_journal.hpp>
 #include <slideio/processor/storage/layer_registry.hpp>
 #include <slideio/processor/storage/object_store.hpp>
 #include <slideio/processor/storage/stage_state_writer.hpp>
@@ -61,6 +63,9 @@ struct ProcessorFixture::Impl
     sp::ObjectId tumourNucleus;
     sp::ObjectId stromaNucleus;
     int extraStages = 0;
+    int runStages = 0;
+    sp::StageId segmentNuclei;
+    sp::StageId runningStage;
 };
 
 ProcessorFixture::ProcessorFixture(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
@@ -91,6 +96,7 @@ std::unique_ptr<ProcessorFixture> ProcessorFixture::create(const std::string& di
     sp::StageStateWriter& stages = store.stageStateWriter();
     const sp::StageId segmentTissue = stages.declare("segment-tissue", "{}");
     const sp::StageId segmentNuclei = stages.declare("segment-nuclei", "{}");
+    impl->segmentNuclei = segmentNuclei;
     const sp::StageId classify = stages.declare(kClassifyStage, "{}");
     stages.addWrittenLayer(segmentTissue, impl->tissue);
     stages.addWrittenLayer(segmentNuclei, impl->nuclei);
@@ -187,6 +193,7 @@ void ProcessorFixture::addNucleus(long long x, long long y)
     const std::string name = "segment-nuclei-extra-" + std::to_string(++m_impl->extraStages);
     const sp::StageId stage = stages.declare(name.c_str(), "{}");
     stages.addWrittenLayer(stage, m_impl->nuclei);
+    stages.setStatus(stage, sp::StageStatus::Running);
     sp::ObjectRecord record;
     record.setLayer(m_impl->nuclei);
     record.setGeometry(square(x, y, 10));
@@ -195,6 +202,113 @@ void ProcessorFixture::addNucleus(long long x, long long y)
     writer->emit(record);
     writer->flush();
     stages.setStatus(stage, sp::StageStatus::Complete);
+}
+
+void ProcessorFixture::setNucleiRunning(int inFlightObjects)
+{
+    sp::Store& store = *m_impl->store;
+    sp::StageStateWriter& stages = store.stageStateWriter();
+    const std::string name = "segment-nuclei-run-" + std::to_string(++m_impl->runStages);
+    const sp::StageId stage = stages.declare(name.c_str(), "{}");
+    stages.addWrittenLayer(stage, m_impl->nuclei);
+    stages.setStatus(stage, sp::StageStatus::Running);
+    sp::ObjectWriterPtr writer = store.objects().writerForStage(stage);
+    for (int i = 0; i < inFlightObjects; ++i) {
+        sp::ObjectRecord record;
+        record.setLayer(m_impl->nuclei);
+        record.setGeometry(square(100 + 20 * i, 900, 10));
+        record.measurements().set("area", 100.0, sp::MeasurementUnit::SquarePixels);
+        writer->emit(record);
+    }
+    writer->flush();
+    m_impl->runningStage = stage;
+}
+
+void ProcessorFixture::completeRunningNucleiStage()
+{
+    m_impl->store->stageStateWriter().setStatus(m_impl->runningStage, sp::StageStatus::Complete);
+}
+
+void ProcessorFixture::failRunningNucleiStage()
+{
+    sp::Store& store = *m_impl->store;
+    store.objects().discardStage(m_impl->runningStage);
+    store.edges().discardEdgesOfStage(m_impl->runningStage);
+    store.annotations().discardAnnotationsOfStage(m_impl->runningStage);
+    store.stageStateWriter().setStatus(m_impl->runningStage, sp::StageStatus::Failed);
+}
+
+void ProcessorFixture::rerunNucleiStage()
+{
+    sp::Store& store = *m_impl->store;
+    sp::StageStateWriter& stages = store.stageStateWriter();
+    const sp::StageId stage = m_impl->segmentNuclei;
+    stages.setStatus(stage, sp::StageStatus::Running);
+    store.objects().discardStage(stage);
+    store.edges().discardEdgesOfStage(stage);
+    store.annotations().discardAnnotationsOfStage(stage);
+    const sp::LabelId tumour = findLabel(store, "tumour");
+    const int64_t rowY[] = {100, 300, 700};
+    sp::ObjectWriterPtr writer = store.objects().writerForStage(stage);
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 10; ++c) {
+            sp::ObjectRecord record;
+            record.setLayer(m_impl->nuclei);
+            record.setGeometry(square(100 + 80 * c, rowY[r], 10));
+            if (r == 0) {
+                record.setLabel(tumour);
+            }
+            record.measurements().set("area", 100.0, sp::MeasurementUnit::SquarePixels);
+            writer->emit(record);
+        }
+    }
+    writer->flush();
+    stages.setStatus(stage, sp::StageStatus::Complete);
+}
+
+void ProcessorFixture::addFailedLayer(const char* name)
+{
+    sp::Store& store = *m_impl->store;
+    sp::StageStateWriter& stages = store.stageStateWriter();
+    const sp::LayerId layer = store.layers().declareSemantic(name, m_impl->tissue);
+    const std::string stageName = std::string("segment-") + name;
+    const sp::StageId stage = stages.declare(stageName.c_str(), "{}");
+    stages.addWrittenLayer(stage, layer);
+    stages.setStatus(stage, sp::StageStatus::Running);
+    {
+        sp::ObjectWriterPtr writer = store.objects().writerForStage(stage);
+        for (int i = 0; i < 5; ++i) {
+            sp::ObjectRecord record;
+            record.setLayer(layer);
+            record.setGeometry(square(100 + 20 * i, 500, 10));
+            writer->emit(record);
+        }
+        writer->flush();
+    }
+    store.objects().discardStage(stage);
+    store.edges().discardEdgesOfStage(stage);
+    store.annotations().discardAnnotationsOfStage(stage);
+    stages.setStatus(stage, sp::StageStatus::Failed);
+}
+
+void ProcessorFixture::addEmptyLayer(const char* name)
+{
+    sp::Store& store = *m_impl->store;
+    sp::StageStateWriter& stages = store.stageStateWriter();
+    const sp::LayerId layer = store.layers().declareSemantic(name, m_impl->tissue);
+    const std::string stageName = std::string("segment-") + name;
+    const sp::StageId stage = stages.declare(stageName.c_str(), "{}");
+    stages.addWrittenLayer(stage, layer);
+}
+
+long long ProcessorFixture::newestSequence() const
+{
+    return m_impl->store->events().newestSequence();
+}
+
+void ProcessorFixture::truncateJournalBelow(long long sequence)
+{
+    m_impl->store->events().truncateBelow(sequence);
 }
 
 } // namespace slideio::viewer::test
