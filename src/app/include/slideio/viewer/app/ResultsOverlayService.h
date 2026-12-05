@@ -227,6 +227,9 @@ private:
     void postError(uint64_t generation, const std::string& message);
     /// Posts `apply` to the UI thread unless `attachGeneration` is stale.
     void postWatch(uint64_t attachGeneration, std::function<void()> apply);
+    /// post() and postWatch(): posts `apply` unless `counter` has moved on from `generation`.
+    void postGated(std::atomic<uint64_t> ResultsOverlayService::*counter, uint64_t generation,
+                   std::function<void()> apply);
     void postUnavailable(uint64_t attachGeneration, const std::string& message);
 
     void startGeneration(std::shared_ptr<core::ResultsSource> source, std::vector<core::ResultLayerInfo> layers,
@@ -236,6 +239,10 @@ private:
     void startWatch(core::WatchFactory watcher);
     /// Applies the updating layers the watch thread posted.
     void applyLive(const std::vector<core::ResultsLayerLive>& live);
+    /// The watch is gone: no layer is updating any more, a suspended
+    /// selection asks for its details again, and the last view is queried
+    /// for the layers that were skipped.
+    void endUpdating();
     bool updating(std::size_t layer) const;
     bool canReuse(const core::Rect<double>& view) const;
     /// Reuses the last answers for `view` when canReuse, else queries it and

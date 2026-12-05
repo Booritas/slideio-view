@@ -729,7 +729,8 @@ void ResultsOverlayService::watchLoop()
         try {
             runWatch(*job);
         } catch (...) {
-            // The watch is dropped; the overlay stays attached.
+            // Deliberately every exception, not only ResultsError: nothing may
+            // escape the thread. The watch is dropped; the overlay stays attached.
             postUnavailable(job->attachGeneration, currentErrorMessage());
         }
     }
@@ -811,6 +812,26 @@ void ResultsOverlayService::applyLive(const std::vector<core::ResultsLayerLive>&
     notifyChanged();
 }
 
+void ResultsOverlayService::endUpdating()
+{
+    bool any = false;
+    for (auto& data : m_data) {
+        any = any || data.state.updating;
+        data.state.updating = false;
+        data.state.written.reset();
+    }
+    if (m_selectionSuspended) {
+        m_selectionSuspended = false;
+        if (m_selectedId)
+            requestDetails(*m_selectedId);   // no details back means the object is gone
+    }
+    if (any) {
+        m_settingsChanged = true;   // the skipped layers hold no answer for the last view
+        if (m_lastView)
+            issueQuery(*m_lastView);
+    }
+}
+
 bool ResultsOverlayService::updating(std::size_t layer) const
 {
     return layer < m_data.size() && m_data[layer].state.updating;
@@ -840,15 +861,21 @@ bool ResultsOverlayService::currentAttach(uint64_t attachGeneration) const
 
 void ResultsOverlayService::post(uint64_t generation, std::function<void()> apply)
 {
+    postGated(&ResultsOverlayService::m_generation, generation, std::move(apply));
+}
+
+void ResultsOverlayService::postGated(std::atomic<uint64_t> ResultsOverlayService::*counter, uint64_t generation,
+                                      std::function<void()> apply)
+{
     // Under the mutex that generation bumps and the destructor's m_life reset
     // take: once detach() returns, no task of an older generation is posted,
     // and m_life is never copied while it is being reset.
     std::lock_guard<std::mutex> lock(m_postMutex);
-    if (!current(generation))
+    if (m_stopping || this->*counter != generation)
         return;
     std::weak_ptr<int> life = m_life;
-    m_post([this, life, generation, apply = std::move(apply)] {
-        if (life.expired() || m_generation != generation)
+    m_post([this, counter, life, generation, apply = std::move(apply)] {
+        if (life.expired() || this->*counter != generation)
             return;
         apply();
     });
@@ -856,16 +883,7 @@ void ResultsOverlayService::post(uint64_t generation, std::function<void()> appl
 
 void ResultsOverlayService::postWatch(uint64_t attachGeneration, std::function<void()> apply)
 {
-    // As post(), against the attach generation.
-    std::lock_guard<std::mutex> lock(m_postMutex);
-    if (!currentAttach(attachGeneration))
-        return;
-    std::weak_ptr<int> life = m_life;
-    m_post([this, life, attachGeneration, apply = std::move(apply)] {
-        if (life.expired() || m_attachGeneration != attachGeneration)
-            return;
-        apply();
-    });
+    postGated(&ResultsOverlayService::m_attachGeneration, attachGeneration, std::move(apply));
 }
 
 void ResultsOverlayService::postUnavailable(uint64_t attachGeneration, const std::string& message)
@@ -873,6 +891,7 @@ void ResultsOverlayService::postUnavailable(uint64_t attachGeneration, const std
     postWatch(attachGeneration, [this, message] {
         m_liveState = LiveState::Unavailable;
         m_liveReason = message;
+        endUpdating();   // nothing would ever end an update now
         notifyChanged();
     });
 }
