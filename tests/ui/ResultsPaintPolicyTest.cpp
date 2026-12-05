@@ -165,3 +165,10 @@ TEST_CASE("an overview cell covers its square of the scene", "[ui][ResultsPaintP
     CHECK_THAT(rect.width, WithinAbs(2.0, 1e-9));
     CHECK_THAT(rect.height, WithinAbs(2.0, 1e-9));
 }
+
+TEST_CASE("UpdatingLayerPaintsAtHalfOpacity", "[ui][ResultsPaintPolicy]")
+{
+    CHECK(layerPaintOpacity(true) == 0.5);
+    CHECK(layerPaintOpacity(false) == 1.0);
+    CHECK(kUpdatingOpacity == 0.5);
+}

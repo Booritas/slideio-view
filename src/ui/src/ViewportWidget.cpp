@@ -3490,6 +3490,11 @@ void ViewportWidget::setResultsService(app::ResultsOverlayService* service)
     update();
 }
 
+app::ResultsOverlayService* ViewportWidget::resultsService() const
+{
+    return m_impl->results;
+}
+
 void ViewportWidget::requestResultsView()
 {
     if (m_impl->results == nullptr || !m_impl->results->attached() || !m_impl->controller) {
@@ -4093,6 +4098,8 @@ void ViewportWidget::paintResults(QPainter& painter)
         }
         const std::vector<core::Color> classColours = service->classColours(layer);
         const core::Color layerColour = service->layerColour(layer);
+        // A layer whose stage is running is drawn dimmed: still there, not final.
+        painter.setOpacity(layerPaintOpacity(state.updating));
 
         if (state.mode == app::ResultsOverlayService::LayerMode::Outlines) {
             for (const core::ResultObject& object : state.objects) {
@@ -4165,11 +4172,13 @@ void ViewportWidget::paintResults(QPainter& painter)
         }
         // Hidden and BuildingOverview draw nothing.
     }
+    painter.setOpacity(1.0);
 
     // The selection last, over every result, in the annotation selection's
     // two tones: a black underlay at 2.5 px under a white dash, so it reads on
-    // a pale brightfield slide and on a dark fluorescence one.
-    if (selectedPath) {
+    // a pale brightfield slide and on a dark fluorescence one. A suspended
+    // selection is not drawn: its layer is being rewritten.
+    if (selectedPath && !service->selectionSuspended()) {
         QPen underlay(QColor(0x00, 0x00, 0x00), kResultSelectedOutlineScreenPixels, Qt::SolidLine);
         underlay.setJoinStyle(Qt::RoundJoin);
         underlay.setCapStyle(Qt::RoundCap);

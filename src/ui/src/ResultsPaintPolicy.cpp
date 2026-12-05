@@ -107,4 +107,9 @@ CellSpan overviewSpan(const core::OverviewGrid& grid, const core::Rect<double>& 
     return span;
 }
 
+double layerPaintOpacity(bool updating)
+{
+    return updating ? kUpdatingOpacity : 1.0;
+}
+
 } // namespace slideio::viewer::ui

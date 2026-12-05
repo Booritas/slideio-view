@@ -63,6 +63,24 @@ QString objectsText(int64_t n)
     return utf8(groupedCount(n)) + (n == 1 ? QStringLiteral(" object") : QStringLiteral(" objects"));
 }
 
+/// The attached header: "Results: <path>  live" while the journal is watched,
+/// with a third line saying the watch is gone and Reload is the way back.
+QString attachedHeaderText(const app::ResultsOverlayService& service, const QString& workspacePath,
+                           const QString& slidePath, int scene)
+{
+    using LiveState = app::ResultsOverlayService::LiveState;
+    const LiveState live = service.liveState();
+    QString text = QObject::tr("Results: %1").arg(workspacePath);
+    if (live == LiveState::Watching) {
+        text += QStringLiteral("  ") + utf8(liveStatusText(live, {}));
+    }
+    text += QObject::tr("\nslide: %1, scene %2").arg(slidePath).arg(scene);
+    if (live == LiveState::Unavailable) {
+        text += QStringLiteral("\n") + utf8(liveStatusText(live, service.liveUnavailableReason()));
+    }
+    return text;
+}
+
 bool contains(const std::vector<std::string>& names, const std::string& name)
 {
     return std::find(names.begin(), names.end(), name) != names.end();
@@ -216,9 +234,7 @@ void ResultsPanel::rebuild()
         return;
     }
 
-    m_impl->header->setText(tr("Results: %1\nslide: %2, scene %3")
-                                .arg(m_impl->workspacePath, m_impl->slidePath)
-                                .arg(m_impl->scene));
+    m_impl->header->setText(attachedHeaderText(*service, m_impl->workspacePath, m_impl->slidePath, m_impl->scene));
 
     const auto& layers = service->layers();
     if (layers.empty()) {
@@ -417,13 +433,20 @@ void ResultsPanel::refresh()
         return;
     }
 
+    // The live state changes without a rebuild: the watch can start or stop
+    // with the layer list unchanged.
+    m_impl->header->setText(attachedHeaderText(*service, m_impl->workspacePath, m_impl->slidePath, m_impl->scene));
+
     using Mode = app::ResultsOverlayService::LayerMode;
     for (std::size_t li = 0; li < m_impl->statusLines.size(); ++li) {
         const int layer = static_cast<int>(li);
         QLabel* status = m_impl->statusLines[li];
         const auto& state = service->layerState(layer);
         QString text;
-        if (service->layerView(layer).visible) {
+        if (state.updating) {
+            // Its objects are being rewritten: what it would say about them is moot.
+            text = utf8(updatingText(state.written));
+        } else if (service->layerView(layer).visible) {
             switch (state.mode) {
             case Mode::Hidden:
                 // A visible layer is Hidden until its first query answer.
@@ -453,7 +476,9 @@ void ResultsPanel::refresh()
     }
     const auto& details = service->selectedDetails();
     QString text;
-    if (!details) {
+    if (service->selectionSuspended()) {
+        text = tr("Selected: updating\xE2\x80\xA6");
+    } else if (!details) {
         text = tr("Selected: loading details\xE2\x80\xA6");
     } else {
         QStringList classes;

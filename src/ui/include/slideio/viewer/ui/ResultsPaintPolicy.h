@@ -17,6 +17,13 @@ constexpr double kResultOutlineScreenPixels = 1.5;
 constexpr double kResultSelectedOutlineScreenPixels = 2.5;
 /// Ring points closer than this on screen are dropped before drawing.
 constexpr double kResultThinningScreenPixels = 0.5;
+/// Opacity a layer is drawn at while its stage is running and its objects are
+/// being rewritten: still there, plainly not final.
+constexpr double kUpdatingOpacity = 0.5;
+
+/// The opacity a layer's outlines or overview are painted at: kUpdatingOpacity
+/// while it is updating, else 1.0.
+[[nodiscard]] double layerPaintOpacity(bool updating);
 
 /// The colour `object` is drawn in: its first class's colour when the layer is
 /// coloured by class and the object has a class the palette lists, else the

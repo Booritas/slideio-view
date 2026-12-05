@@ -1,8 +1,10 @@
 #pragma once
 
+#include "slideio/viewer/app/ResultsOverlayService.h"
 #include "slideio/viewer/core/ResultsSource.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace slideio::viewer::ui
@@ -36,5 +38,13 @@ namespace slideio::viewer::ui
 
 /// The layer's stage-state badge: "stale" or "failed", else "".
 [[nodiscard]] std::string stageStateBadge(const std::string& stageState);
+
+/// A layer whose stage is running: "updating… 12 800 objects written" when the
+/// journal said how many, else "updating…".
+[[nodiscard]] std::string updatingText(std::optional<int64_t> written);
+
+/// The live-refresh state in words: "" when off, the badge "live" while
+/// watching, "Live updates off: <reason>. Use Reload." once the watch is gone.
+[[nodiscard]] std::string liveStatusText(app::ResultsOverlayService::LiveState state, const std::string& reason);
 
 } // namespace slideio::viewer::ui

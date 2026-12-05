@@ -204,6 +204,8 @@ public:
     /// selection click that misses every annotation. It never reads the store.
     /// The owner connects the service's onChanged to update().
     void setResultsService(app::ResultsOverlayService* service);
+    /// The service set above, or null.
+    [[nodiscard]] app::ResultsOverlayService* resultsService() const;
 
     /// Removes the last placed vertex of a live trace and returns true. Returns
     /// false when no trace is in progress, so the caller can fall through to the
