@@ -50,10 +50,12 @@ namespace slideio::viewer::app
 /// posts the refresh. On the UI thread a layer whose name and counts are
 /// unchanged and whose scan had finished keeps its answer, view and overview
 /// grid; every other layer starts afresh, is scanned when over budget and is
-/// queried over the last view. The refresh renews the query generation only,
-/// so the watch goes on. A lost journal position refreshes every layer and
-/// watches the new source; a refresh that cannot read the store reads
-/// Unavailable and leaves the old layers serving.
+/// queried over the last view; a refreshed layer that is still updating holds
+/// no objects until its update ends. The refresh renews the query generation
+/// only, so the watch goes on. A lost journal position refreshes every layer
+/// and watches the new source. A refresh that cannot read the store is a watch
+/// error: the watch is dropped, it reads Unavailable, and the old layers keep
+/// serving.
 class ResultsOverlayService
 {
 public:
@@ -239,8 +241,8 @@ private:
     void watchLoop();
     void runWatch(WatchJob& job);
     /// The tracker has a refresh due: reads the store and posts applyRefresh().
-    /// Called on the watch thread. False when the read failed and Unavailable
-    /// was posted, which also ends every update on the UI thread.
+    /// Called on the watch thread. False when the attachment is stale, or the
+    /// read failed and Unavailable was posted; the caller then drops the watch.
     bool onRefreshDue(WatchJob& job, core::ResultsRefreshRequest request, std::vector<core::ResultsLayerLive> live);
     /// The journal no longer holds the watch's position: posts a refresh of
     /// every layer and renews `job` to watch the refreshed source. Called on
@@ -263,6 +265,9 @@ private:
 
     void startGeneration(std::shared_ptr<core::ResultsSource> source, std::vector<core::ResultLayerInfo> layers,
                          SourceFactory scanFactory);
+    /// The current view of the layer called `name`, else the default view;
+    /// its layerName is `name` either way.
+    core::ResultsLayerView viewByName(const std::string& name) const;
     /// Bumps the attach generation and starts a watch job when `watcher` is
     /// not empty; marks the layers whose stage is running as updating.
     void startWatch(core::WatchFactory watcher);
