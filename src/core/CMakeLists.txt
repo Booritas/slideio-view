@@ -37,6 +37,7 @@ add_library(slideio-viewer-core STATIC
     src/ResultsAttachment.cpp
     src/OverviewGrid.cpp
     src/ResultsChangeTracker.cpp
+    src/ResultsRefreshPlan.cpp
 )
 
 target_include_directories(slideio-viewer-core PUBLIC
