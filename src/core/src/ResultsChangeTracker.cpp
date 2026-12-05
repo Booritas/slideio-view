@@ -1,12 +1,13 @@
 #include "slideio/viewer/core/ResultsChangeTracker.h"
 
+#include <iterator>
+
 namespace slideio::viewer::core
 {
 
 void ResultsChangeTracker::seedRunning(const std::string& stage, const std::vector<std::string>& layers)
 {
-    Stage& s = m_stages[stage];
-    s.layers.insert(layers.begin(), layers.end());
+    m_seeded[stage].insert(layers.begin(), layers.end());
 }
 
 void ResultsChangeTracker::addReason(const std::string& reason)
@@ -52,6 +53,24 @@ void ResultsChangeTracker::apply(const ResultsEvent& event)
             m_forced.insert(it->second.layers.begin(), it->second.layers.end());
             m_stages.erase(it);
         }
+        const auto seeded = m_seeded.find(event.stage);
+        if (seeded != m_seeded.end())
+        {
+            m_forced.insert(seeded->second.begin(), seeded->second.end());
+            m_seeded.erase(seeded);
+        }
+        // A seed's stage name is not the real one, so the layers the event
+        // names end it; they are refreshed even when their counts are unchanged.
+        // A real stage keeps its layers until it ends itself.
+        m_forced.insert(event.layers.begin(), event.layers.end());
+        for (auto s = m_seeded.begin(); s != m_seeded.end();)
+        {
+            for (const auto& layer : event.layers)
+            {
+                s->second.erase(layer);
+            }
+            s = s->second.empty() ? m_seeded.erase(s) : std::next(s);
+        }
         const bool complete = event.kind == ResultsEventKind::StageComplete;
         addReason("stage '" + event.stage + (complete ? "' complete" : "' failed"));
         break;
@@ -93,6 +112,13 @@ ResultsRefreshRequest ResultsChangeTracker::takeRefresh()
 std::vector<ResultsLayerLive> ResultsChangeTracker::liveLayers() const
 {
     std::map<std::string, std::optional<int64_t>> live;
+    for (const auto& entry : m_seeded)
+    {
+        for (const auto& layer : entry.second)
+        {
+            live[layer];
+        }
+    }
     for (const auto& entry : m_stages)
     {
         for (const auto& layer : entry.second.layers)

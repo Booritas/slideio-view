@@ -148,3 +148,49 @@ TEST_CASE("ResultsChangeTracker AnnotatedMarksStageTouchedUnknown", "[core][Resu
     REQUIRE(t.liveLayers().empty());
     REQUIRE_FALSE(t.refreshDue());
 }
+
+TEST_CASE("ResultsChangeTracker SeededLayerEndsWhenItsStageCompletes", "[core][ResultsChangeTracker]")
+{
+    ResultsChangeTracker t;
+    t.seedRunning("<running at attach>", {"nuclei"});
+    t.seedRunning("<running at attach>", {"vessels"});
+    // The real stage's name was never seen: only the event's layers tie it to the seed.
+    t.apply(event(ResultsEventKind::StageComplete, "segment-nuclei", {"nuclei"}));
+    const auto live = t.liveLayers();
+    REQUIRE(live.size() == 1);
+    REQUIRE(live[0].layer == "vessels");
+    REQUIRE(t.refreshDue());
+    REQUIRE(t.takeRefresh().forcedLayers == Strings{"nuclei"});   // forced even with an unchanged count
+
+    t.apply(event(ResultsEventKind::StageFailed, "segment-vessels", {"vessels"}));
+    REQUIRE(t.liveLayers().empty());
+    REQUIRE(t.takeRefresh().forcedLayers == Strings{"vessels"});
+}
+
+TEST_CASE("ResultsChangeTracker SeededLayerEndsAfterItsStageWasSeenRunning", "[core][ResultsChangeTracker]")
+{
+    ResultsChangeTracker t;
+    t.seedRunning("<running at attach>", {"nuclei"});
+    t.apply(event(ResultsEventKind::StageRunning, "segment-nuclei", {"nuclei"}));
+    t.apply(event(ResultsEventKind::StageComplete, "segment-nuclei", {"nuclei"}));
+    REQUIRE(t.liveLayers().empty());
+}
+
+TEST_CASE("ResultsChangeTracker CompletionNamingALayerLeavesOtherRealStagesRunning", "[core][ResultsChangeTracker]")
+{
+    ResultsChangeTracker t;
+    t.apply(event(ResultsEventKind::StageRunning, "a", {"nuclei"}));
+    t.apply(event(ResultsEventKind::StageRunning, "b", {"nuclei"}));
+    t.apply(event(ResultsEventKind::StageComplete, "a", {"nuclei"}));
+    const auto live = t.liveLayers();
+    REQUIRE(live.size() == 1);
+    REQUIRE(live[0].layer == "nuclei");
+    REQUIRE(live[0].written == 0);
+}
+
+TEST_CASE("ResultsChangeTracker CompletionForcesItsEventLayers", "[core][ResultsChangeTracker]")
+{
+    ResultsChangeTracker t;
+    t.apply(event(ResultsEventKind::StageComplete, "unseen", {"vessels"}));
+    REQUIRE(t.takeRefresh().forcedLayers == Strings{"vessels"});
+}

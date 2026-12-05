@@ -30,6 +30,8 @@ class ResultsChangeTracker
 {
 public:
     /// Marks a stage running from a source that has no event for it; no count.
+    /// A seeded layer ends when a completion or failure names it among its
+    /// layers, whatever that stage is called, or names the seeded stage itself.
     void seedRunning(const std::string& stage, const std::vector<std::string>& layers);
     void apply(const ResultsEvent& event);
     [[nodiscard]] bool refreshDue() const;
@@ -48,6 +50,9 @@ private:
     void addReason(const std::string& reason);
 
     std::map<std::string, Stage> m_stages;
+    /// Seeded stages, kept apart from the real ones: only a seed loses a layer
+    /// to the completion of a stage with another name.
+    std::map<std::string, std::set<std::string>> m_seeded;
     bool m_due = false;
     std::set<std::string> m_forced;
     std::vector<std::string> m_reasons;
