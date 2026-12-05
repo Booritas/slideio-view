@@ -44,6 +44,16 @@ namespace slideio::viewer::app
 /// refresh that renews the query generation does not stop the watch. A layer
 /// that is updating is not queried: its held objects stay, recounted as the
 /// view moves, and a selection on it is suspended until it stops updating.
+///
+/// When the tracker says a refresh is due (a stage finished, the layer list
+/// changed), the watch thread opens a new source and reads its layers, then
+/// posts the refresh. On the UI thread a layer whose name and counts are
+/// unchanged and whose scan had finished keeps its answer, view and overview
+/// grid; every other layer starts afresh, is scanned when over budget and is
+/// queried over the last view. The refresh renews the query generation only,
+/// so the watch goes on. A lost journal position refreshes every layer and
+/// watches the new source; a refresh that cannot read the store reads
+/// Unavailable and leaves the old layers serving.
 class ResultsOverlayService
 {
 public:
@@ -161,6 +171,10 @@ public:
     void setOnChanged(std::function<void()> callback);
     /// A source error on a worker: posted; the service detaches, then calls it.
     void setOnError(std::function<void(const std::string&)> callback);
+    /// After a refresh, when the layer list or a legend changed.
+    void setOnLayersChanged(std::function<void()> callback);
+    /// After each applied refresh, with the indices into layers() it refreshed.
+    void setOnRefreshed(std::function<void(const std::vector<int>& refreshedLayers)> callback);
 
 private:
     struct QueryJob
@@ -200,6 +214,15 @@ private:
         SourceFactory sourceFactory;      ///< opens a full source on the store
         std::vector<std::string> seed;    ///< layers whose stage was running at attach or reload
     };
+    /// What the watch thread read for a refresh, posted to applyRefresh().
+    struct Refresh
+    {
+        std::shared_ptr<core::ResultsSource> source;   ///< a full source, from the job's sourceFactory
+        std::vector<core::ResultLayerInfo> layers;
+        SourceFactory scanFactory;                     ///< the source's sibling()
+        core::ResultsRefreshRequest request;
+        std::vector<core::ResultsLayerLive> live;      ///< the layers updating when it was read
+    };
     struct LayerData
     {
         LayerState state;
@@ -215,11 +238,17 @@ private:
     void runScan(const ScanJob& job);
     void watchLoop();
     void runWatch(WatchJob& job);
-    /// The tracker has a refresh due; called on the watch thread.
-    void onRefreshDue(WatchJob& job, core::ResultsRefreshRequest request);
-    /// The journal no longer holds the watch's position; the watch is dropped.
-    /// Called on the watch thread.
-    void onLostPosition(WatchJob& job);
+    /// The tracker has a refresh due: reads the store and posts applyRefresh().
+    /// Called on the watch thread. False when the read failed and Unavailable
+    /// was posted, which also ends every update on the UI thread.
+    bool onRefreshDue(WatchJob& job, core::ResultsRefreshRequest request, std::vector<core::ResultsLayerLive> live);
+    /// The journal no longer holds the watch's position: posts a refresh of
+    /// every layer and renews `job` to watch the refreshed source. Called on
+    /// the watch thread. False when the watch is dropped (Unavailable posted).
+    bool onLostPosition(WatchJob& job);
+    /// Opens a full source through the job's factory and reads what a refresh
+    /// needs from it. Called on the watch thread; throws what the source throws.
+    std::shared_ptr<Refresh> readRefresh(const WatchJob& job);
     bool current(uint64_t generation) const;
     bool currentAttach(uint64_t attachGeneration) const;
     /// Posts `apply` to the UI thread unless `generation` is stale.
@@ -239,6 +268,15 @@ private:
     void startWatch(core::WatchFactory watcher);
     /// Applies the updating layers the watch thread posted.
     void applyLive(const std::vector<core::ResultsLayerLive>& live);
+    /// Replaces the source and the layer list, keeping each layer
+    /// core::planResultsRefresh carries and starting the others afresh.
+    void applyRefresh(Refresh& refresh);
+    /// The selected object with its layer and classes found again by name in
+    /// `newLayers`; empty when nothing is selected or its layer is gone.
+    std::optional<core::ResultObject> remapSelection(const std::vector<core::ResultLayerInfo>& newLayers) const;
+    /// Selects `object` again after the layers were replaced: suspended when
+    /// its layer is updating, else its details are asked for again.
+    void restoreSelection(const std::optional<std::string>& id, const std::optional<core::ResultObject>& object);
     /// The watch is gone: no layer is updating any more, a suspended
     /// selection asks for its details again, and the last view is queried
     /// for the layers that were skipped.
@@ -251,9 +289,14 @@ private:
     bool followView(const core::Rect<double>& view);
     /// True when a count changed. Does not notify.
     bool recountInView(const core::Rect<double>& view, bool updatingOnly = false);
-    void issueQuery(const core::Rect<double>& view);
+    /// Queries `view` for the visible layers that are not updating; only those
+    /// listed in `only` when given.
+    void issueQuery(const core::Rect<double>& view, const std::optional<std::vector<int>>& only = std::nullopt);
     void requestDetails(const std::string& objectId);
-    void startScans();
+    /// Every layer whose object count is over the draw budget, in index order.
+    std::vector<int> overBudgetLayers() const;
+    /// Replaces the scan job with one scanning `layers`, largest first.
+    void startScans(const std::vector<int>& layers);
     void refreshMode(int layer);
     void clearSelectionIfHidden();
     void notifyChanged();
@@ -283,6 +326,8 @@ private:
     std::string m_liveReason;
     std::function<void()> m_onChanged;
     std::function<void(const std::string&)> m_onError;
+    std::function<void()> m_onLayersChanged;
+    std::function<void(const std::vector<int>&)> m_onRefreshed;
 
     // Shared with the workers.
     std::atomic<uint64_t> m_generation{0};
