@@ -44,6 +44,7 @@
 #include "slideio/viewer/ui/PathDisplay.h"
 #include "slideio/viewer/ui/RecentFiles.h"
 #include "slideio/viewer/ui/ResultsPanel.h"
+#include "slideio/viewer/ui/ResultsPanelText.h"
 #include "slideio/viewer/ui/SceneThumbnailPanel.h"
 #include "slideio/viewer/ui/ShortcutPolicy.h"
 #include "slideio/viewer/ui/SlidePropertiesPanel.h"
@@ -3584,6 +3585,35 @@ MainWindow::MainWindow(QWidget* parent)
     m_impl->results->setOnChanged([this]() {
         m_impl->viewportWidget->update();
         m_impl->resultsPanel->scheduleRefresh();
+    });
+    // A live refresh changed the layer list or a legend: the rows are rebuilt.
+    m_impl->results->setOnLayersChanged([this]() { m_impl->resultsPanel->scheduleRebuild(); });
+    // A live refresh landed: one status-bar line and one log line naming each
+    // refreshed layer with its new count, so a change nobody pressed for is seen.
+    m_impl->results->setOnRefreshed([this](const std::vector<int>& refreshedLayers) {
+        app::ResultsOverlayService* service = m_impl->results.get();
+        if (!m_impl->viewportWidget->isSlideOpen() || m_impl->viewportWidget->resultsService() != service
+            || refreshedLayers.empty()) {
+            return;
+        }
+        const std::vector<core::ResultLayerInfo>& layers = service->layers();
+        std::string joined;
+        for (const int layer : refreshedLayers) {
+            if (layer < 0 || static_cast<std::size_t>(layer) >= layers.size()) {
+                continue;
+            }
+            const core::ResultLayerInfo& info = layers[static_cast<std::size_t>(layer)];
+            if (!joined.empty()) {
+                joined += ", ";
+            }
+            joined += info.name + " (" + groupedCount(info.objectCount) + " objects)";
+        }
+        if (joined.empty()) {
+            return;
+        }
+        m_impl->statusBarManager->showTransientMessage(
+            tr("Processing results updated: %1").arg(QString::fromUtf8(joined.c_str())));
+        spdlog::info("Processing results refreshed: {}", joined);
     });
     m_impl->results->setOnError([this](const std::string& message) {
         // The service has already detached. The box is shown from a fresh

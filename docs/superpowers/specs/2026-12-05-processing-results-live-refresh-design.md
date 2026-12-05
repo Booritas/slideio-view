@@ -1,7 +1,7 @@
 # Live processing results — design
 
 Date: 2026-12-05
-Status: draft for approval
+Status: approved 2026-12-05, implemented
 Branch: `feat/processing-results-live`, from `feat/processing-results`
 Builds on: `2026-11-24-processing-results-overlay-design.md` (the overlay, the
 Results tab, Reload) and the `extern/slideio-processor` pin `772f8629`, which
@@ -537,6 +537,33 @@ workspaces on `JP2K-33003-1.svs`, with the viewer attached first:
     a USB drive and pull it out (a safe eject is refused too). **Expect:** the
     header turns to "Live updates off: …", the overlay keeps what it drew,
     and the next pan detaches with the existing error box.
+
+### §9 results
+
+**AR1 passes**, run 2026-12-05 by the implementer against the installed build
+(the installed `slideio-viewer.exe` was confirmed to carry the new log string
+before the run). `tissue_detection.py` was run once into a new workspace
+`D:/Projects/slideio/processing-results/live-smoke.ws`; the viewer was opened
+on `JP2K-33003-1.svs` and the workspace attached through File > Open
+Processing Results…. The Results tab's header read
+"Results: D:\Projects\slideio\processing-results\live-smoke.ws  live" and the
+tissue layer was drawn in outlines (2 objects). The script was then re-run
+with `--simplify-tolerance 40` and nothing in the viewer was touched:
+
+| Event | Time |
+|-------|------|
+| script started | 15:18:39.658 |
+| viewer log: `Processing results refreshed: tissue (2 objects)` | 15:18:40.360 |
+| script process exited | 15:18:40.900 |
+| screenshot | 15:18:42.313 |
+
+The refresh landed 0.7 s after the script started, before its process had
+exited. The screenshot shows the tissue outlines visibly coarser (the
+script's output went from 34 608 to 14 566 outline vertices), the status bar
+reading "Processing results updated: tissue (2 objects)", and the header
+still reading "live". The tissue run is too short to see the dimmed layer or
+the "updating…" line; AR2 covers them on a nucleus run. AR2 to AR11 are for
+the owner to run.
 
 ## 10. Left to the builder
 

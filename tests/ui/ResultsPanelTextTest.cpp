@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 using namespace slideio::viewer;
 using namespace slideio::viewer::ui;
@@ -72,4 +73,23 @@ TEST_CASE("stageStateBadge names only stale and failed", "[ResultsPanelText]")
     CHECK(stageStateBadge("stale") == "stale");
     CHECK(stageStateBadge("failed") == "failed");
     CHECK(stageStateBadge("something else").empty());
+}
+
+TEST_CASE("UpdatingTextWithCount", "[ResultsPanelText]")
+{
+    CHECK(updatingText(int64_t{12800}) == "updating\xE2\x80\xA6 12 800 objects written");
+    CHECK(updatingText(int64_t{0}) == "updating\xE2\x80\xA6 0 objects written");
+}
+
+TEST_CASE("UpdatingTextWithoutCount", "[ResultsPanelText]")
+{
+    CHECK(updatingText(std::nullopt) == "updating\xE2\x80\xA6");
+}
+
+TEST_CASE("LiveStatusTexts", "[ResultsPanelText]")
+{
+    using LiveState = app::ResultsOverlayService::LiveState;
+    CHECK(liveStatusText(LiveState::Off, "ignored").empty());
+    CHECK(liveStatusText(LiveState::Watching, "ignored") == "live");
+    CHECK(liveStatusText(LiveState::Unavailable, "gone") == "Live updates off: gone. Use Reload.");
 }

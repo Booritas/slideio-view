@@ -828,6 +828,40 @@ Most of this spec is deferred: there is no help window, and F1 and Ctrl+/ do not
 - [ ] **AH10** Write-denied file. **Expect:** "Access is denied."; the file is untouched.
 - [ ] **AH11** **Expect:** a status-bar confirmation.
 
+### Processing results (`2026-11-24-processing-results-overlay-design.md`, group AQ)
+
+Group AQ (attach, outlines, overview, selection, classes, refusal, reattach, never annotations) is listed in
+that spec's §9.
+
+### Live processing results (`2026-12-05-processing-results-live-refresh-design.md`, group AR)
+
+Against `examples/tissue_detection.py` and `examples/nucleus_segmentation.py` workspaces on `JP2K-33003-1.svs`,
+with the viewer attached first.
+
+- [ ] **AR1** Re-run the tissue script with a changed simplification tolerance. **Expect:** within about a second
+  the tissue outlines change with nothing pressed; the status bar reads "Processing results updated: tissue (…)";
+  the Results header reads "live". *(passed 2026-12-05, spec §9 results)*
+- [ ] **AR2** During a nucleus run. **Expect:** the nuclei layer at half opacity; its line reads "updating… n
+  objects written" with n rising; panning does not blank the old outlines; clicking a nucleus selects nothing.
+- [ ] **AR3** Select a tissue region, re-run with the same parameters. **Expect:** the details read
+  "Selected: updating…" while it runs; afterwards the same selection with its details. Re-run with a tolerance
+  that moves the region's topmost vertex. **Expect:** the selection is cleared.
+- [ ] **AR4** Run a pipeline that declares a new layer, then one that classifies nuclei. **Expect:** the layer
+  appears with the default view, and the new class in the legend with its count, without Reload.
+- [ ] **AR5** Re-run a stage made to fail. **Expect:** the layer shows "failed" and draws nothing; the other
+  layers are untouched.
+- [ ] **AR6** With the nuclei overview built, re-run the tissue stage. **Expect:** the nuclei line never shows
+  "building overview"; the nuclei map stays as it was.
+- [ ] **AR7** Kill the script mid-run. **Expect:** the layer stays dimmed and "updating…", also after Reload; the
+  next complete run clears it.
+- [ ] **AR8** Close Processing Results, run, reopen. **Expect:** nothing changes on screen while closed and the log
+  shows the watcher stopped; on reopen, the current store state and "live".
+- [ ] **AR9** Toggle colour management, run; open another slide and come back, run. **Expect:** both runs refresh.
+- [ ] **AR10** Two viewers attached to one workspace; run once. **Expect:** both refresh.
+- [ ] **AR11** Make the store unreadable while attached and idle (on Windows: a USB drive pulled out).
+  **Expect:** the header turns to "Live updates off: …. Use Reload.", the overlay keeps what it drew, and the
+  next pan detaches with the existing error box.
+
 ## 7. Packaging (`2026-10-03-ci-distribution-design.md`)
 
 - [ ] **PKG-1 Windows zip on a clean machine.** **Expect:** it starts. The Qt DLLs and

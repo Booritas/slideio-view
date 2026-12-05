@@ -70,4 +70,25 @@ std::string stageStateBadge(const std::string& stageState)
     return {};
 }
 
+std::string updatingText(std::optional<int64_t> written)
+{
+    std::string text = "updating\xE2\x80\xA6";
+    if (written)
+        text += " " + groupedCount(*written) + " objects written";
+    return text;
+}
+
+std::string liveStatusText(app::ResultsOverlayService::LiveState state, const std::string& reason)
+{
+    switch (state) {
+    case app::ResultsOverlayService::LiveState::Watching:
+        return "live";
+    case app::ResultsOverlayService::LiveState::Unavailable:
+        return "Live updates off: " + reason + ". Use Reload.";
+    case app::ResultsOverlayService::LiveState::Off:
+        break;
+    }
+    return {};
+}
+
 } // namespace slideio::viewer::ui
