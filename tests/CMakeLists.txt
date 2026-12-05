@@ -18,6 +18,7 @@ add_executable(slideio-viewer-core-tests
     core/ResultsPaletteTest.cpp
     core/ResultsAttachmentTest.cpp
     core/OverviewGridTest.cpp
+    core/ResultsChangeTrackerTest.cpp
     core/AnnotationMeasurementTest.cpp
     core/AnnotationMergeTest.cpp
     core/VertexEditingTest.cpp

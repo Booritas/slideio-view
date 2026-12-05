@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slideio/viewer/core/ResultsWatch.h"
 #include "slideio/viewer/core/Types.h"
 
 #include <cstdint>
@@ -79,6 +80,12 @@ class ResultsError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+/// The store's journal no longer holds the position a watch asked to resume from.
+class ResultsLostPosition : public ResultsError
+{
+    using ResultsError::ResultsError;
+};
+
 /// Read-only view of a slideio-processor results store. Core defines the
 /// contract; infra implements it.
 class ResultsSource
@@ -101,6 +108,8 @@ public:
     /// function it returns may be called on any thread. Empty when the source
     /// offers no such open, and then the caller opens a full source.
     virtual std::function<std::unique_ptr<ResultsSource>()> sibling() const { return {}; }
+    /// A factory for watches on this store's event journal; empty when the source cannot be watched.
+    virtual WatchFactory watcher() const { return {}; }
 };
 
 constexpr int64_t kResultsDrawBudget = 20000;
