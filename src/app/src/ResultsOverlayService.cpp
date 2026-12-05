@@ -253,13 +253,8 @@ void ResultsOverlayService::startGeneration(std::shared_ptr<core::ResultsSource>
     // Views are kept by layer name; a new layer gets the default view.
     std::vector<core::ResultsLayerView> views;
     views.reserve(layers.size());
-    for (const auto& layer : layers) {
-        const auto it = std::find_if(m_views.begin(), m_views.end(),
-                                     [&](const core::ResultsLayerView& v) { return v.layerName == layer.name; });
-        core::ResultsLayerView view = it != m_views.end() ? *it : core::ResultsLayerView{};
-        view.layerName = layer.name;
-        views.push_back(std::move(view));
-    }
+    for (const auto& layer : layers)
+        views.push_back(viewByName(layer.name));
 
     m_source = std::move(source);
     m_scanFactory = std::move(scanFactory);
@@ -273,6 +268,15 @@ void ResultsOverlayService::startGeneration(std::shared_ptr<core::ResultsSource>
     clearSelection();
     m_attached = true;
     startScans(overBudgetLayers());
+}
+
+core::ResultsLayerView ResultsOverlayService::viewByName(const std::string& name) const
+{
+    const auto it = std::find_if(m_views.begin(), m_views.end(),
+                                 [&](const core::ResultsLayerView& v) { return v.layerName == name; });
+    core::ResultsLayerView view = it != m_views.end() ? *it : core::ResultsLayerView{};
+    view.layerName = name;
+    return view;
 }
 
 bool ResultsOverlayService::attached() const
@@ -761,10 +765,12 @@ void ResultsOverlayService::runWatch(WatchJob& job)
                 postLive();   // a quiet moment: post what is still pending
             }
             if (tracker.refreshDue()) {
-                // The refresh carries the updating layers; a failed one ended every update.
+                // The refresh carries the updating layers. A failed one is a
+                // watch error: the watch is dropped.
                 auto live = tracker.liveLayers();
-                const bool applied = onRefreshDue(job, tracker.takeRefresh(), live);
-                posted = applied ? std::move(live) : std::vector<core::ResultsLayerLive>{};
+                if (!onRefreshDue(job, tracker.takeRefresh(), live))
+                    return;
+                posted = std::move(live);
             }
         }
         if (!lost || !onLostPosition(job))
@@ -792,8 +798,8 @@ bool ResultsOverlayService::onRefreshDue(WatchJob& job, core::ResultsRefreshRequ
     try {
         refresh = readRefresh(job);
     } catch (...) {
-        // Deliberately every exception, as a watch error. The old layers keep
-        // serving and the watch goes on: a later refresh may read the store.
+        // Deliberately every exception, handled as a watch error: the old
+        // layers keep serving and the caller drops the watch.
         postUnavailable(job.attachGeneration, currentErrorMessage());
         return false;
     }
@@ -896,10 +902,7 @@ void ResultsOverlayService::applyRefresh(Refresh& refresh)
                 object.layer = static_cast<int>(n);
             views[n] = m_views[from];
         } else {
-            const auto it = std::find_if(m_views.begin(), m_views.end(),
-                                         [&](const core::ResultsLayerView& v) { return v.layerName == name; });
-            if (it != m_views.end())
-                views[n] = *it;
+            views[n] = viewByName(name);
             refreshed.push_back(static_cast<int>(n));
         }
         views[n].layerName = name;

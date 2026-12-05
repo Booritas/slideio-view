@@ -1767,11 +1767,18 @@ TEST_CASE("RefreshSourceErrorMakesUnavailable", "[ResultsOverlayService]")
     REQUIRE(service.layers().size() == 2);
     CHECK(service.layers()[0].name == "tissue");
     CHECK(service.layers()[1].name == "cells");
+    REQUIRE(store->waitFor([&] { return store->watchesClosed == 1; }));   // the watch was dropped
 
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));   // nobody watches any more
     const std::size_t before = queryCount(*store);
     service.requestView({70, 70, 100, 100});   // outside the grown rectangle: a new query
     REQUIRE(ui.drainUntil([&] { return queryCount(*store) > before && service.layerState(1).inView == 1; }));
     CHECK(service.layerState(1).mode == Mode::Outlines);
+    CHECK_FALSE(service.layerState(1).updating);
+    CHECK(service.liveState() == Live::Unavailable);
+    std::lock_guard<std::mutex> lock(store->mutex);
+    CHECK(store->events.size() == 1);   // the event was never read
+    CHECK(store->watchesOpened == 1);
 }
 
 TEST_CASE("RefreshOfStaleAttachIsDropped", "[ResultsOverlayService]")
