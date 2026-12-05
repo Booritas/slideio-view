@@ -4,6 +4,7 @@
 #include "slideio/viewer/core/ResultsPalette.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <utility>
 
@@ -70,8 +71,21 @@ std::string currentErrorMessage()
     }
 }
 
+bool sameLive(const std::vector<core::ResultsLayerLive>& a, const std::vector<core::ResultsLayerLive>& b)
+{
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](const core::ResultsLayerLive& x, const core::ResultsLayerLive& y) {
+                          return x.layer == y.layer && x.written == y.written;
+                      });
+}
+
 const ResultsOverlayService::LayerState kNoLayerState{};
 const core::ResultsLayerView kNoLayerView{};
+const std::optional<core::ResultDetails> kNoDetails{};
+
+/// The tracker's stage for the layers a source reported running when it was
+/// opened: the journal holds no event that names their stage for the watch.
+constexpr const char* kRunningAtAttach = "<running at attach>";
 
 /// Scan progress is posted when it has advanced by at least this much.
 constexpr double kProgressStep = 0.01;
@@ -103,6 +117,7 @@ ResultsOverlayService::ResultsOverlayService(Poster post)
 {
     m_queryThread = std::thread([this] { queryLoop(); });
     m_scanThread = std::thread([this] { scanLoop(); });
+    m_watchThread = std::thread([this] { watchLoop(); });
 }
 
 ResultsOverlayService::~ResultsOverlayService()
@@ -125,8 +140,13 @@ ResultsOverlayService::~ResultsOverlayService()
         std::lock_guard<std::mutex> lock(m_scanMutex);
     }
     m_scanCv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+    }
+    m_watchCv.notify_all();
     m_queryThread.join();
     m_scanThread.join();
+    m_watchThread.join();   // within kWatchWaitMs of a blocked next()
 }
 
 // ---------------------------------------------------------------- attachment
@@ -139,11 +159,13 @@ void ResultsOverlayService::attach(SourceFactory factory, const core::Rect<doubl
         throw core::ResultsError("cannot open results");
     auto layers = source->layers();
     auto scanFactory = source->sibling();
+    auto watcher = source->watcher();
 
     m_factory = std::move(factory);
     m_sceneRect = sceneRect;
     m_views.clear();
     startGeneration(std::move(source), std::move(layers), std::move(scanFactory));
+    startWatch(std::move(watcher));
 }
 
 void ResultsOverlayService::detach()
@@ -151,6 +173,7 @@ void ResultsOverlayService::detach()
     {
         std::lock_guard<std::mutex> lock(m_postMutex);
         ++m_generation;
+        ++m_attachGeneration;
     }
     {
         std::lock_guard<std::mutex> lock(m_queryMutex);
@@ -161,6 +184,13 @@ void ResultsOverlayService::detach()
         std::lock_guard<std::mutex> lock(m_scanMutex);
         m_scanJob.reset();
     }
+    {
+        // A running watch notices the bump after its next() returns.
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        m_watchJob.reset();
+    }
+    m_liveState = LiveState::Off;
+    m_liveReason.clear();
     m_attached = false;
     m_factory = nullptr;
     m_scanFactory = nullptr;
@@ -181,12 +211,14 @@ void ResultsOverlayService::reload()
     std::shared_ptr<core::ResultsSource> source;
     std::vector<core::ResultLayerInfo> layers;
     SourceFactory scanFactory;
+    core::WatchFactory watcher;
     try {
         source = m_factory();
         if (!source)
             throw core::ResultsError("cannot open results");
         layers = source->layers();
         scanFactory = source->sibling();
+        watcher = source->watcher();
     } catch (const core::ResultsError&) {
         detach();
         throw;
@@ -218,13 +250,18 @@ void ResultsOverlayService::reload()
     const auto lastView = m_lastView;
 
     startGeneration(std::move(source), std::move(layers), std::move(scanFactory));
+    startWatch(std::move(watcher));
 
     if (selected && selected->layer >= 0) {
         m_selectedId = selectedId;
         m_selectedObject = selected;
         clearSelectionIfHidden();
-        if (m_selectedId)
-            requestDetails(*m_selectedId);   // no details back means the object is gone
+        if (m_selectedId) {
+            if (updating(static_cast<std::size_t>(selected->layer)))
+                m_selectionSuspended = true;
+            else
+                requestDetails(*m_selectedId);   // no details back means the object is gone
+        }
     }
     if (lastView)
         issueQuery(*lastView);
@@ -295,7 +332,7 @@ bool ResultsOverlayService::followView(const core::Rect<double>& view)
         return recountInView(view);
     }
     issueQuery(view);
-    return false;
+    return recountInView(view, true);   // updating layers are not queried
 }
 
 bool ResultsOverlayService::canReuse(const core::Rect<double>& view) const
@@ -311,7 +348,7 @@ bool ResultsOverlayService::canReuse(const core::Rect<double>& view) const
         || zoomed(view.height, m_lastQueried->height, kZoomRequeryFactor))
         return false;
     for (std::size_t l = 0; l < m_data.size(); ++l) {
-        if (!m_views[l].visible || !m_data[l].hasAnswer)
+        if (!m_views[l].visible || !m_data[l].hasAnswer || m_data[l].state.updating)
             continue;   // a visible layer with no answer yet waits on the query for m_lastGrown
         if (m_data[l].overBudget)
             return false;
@@ -321,12 +358,12 @@ bool ResultsOverlayService::canReuse(const core::Rect<double>& view) const
     return true;
 }
 
-bool ResultsOverlayService::recountInView(const core::Rect<double>& view)
+bool ResultsOverlayService::recountInView(const core::Rect<double>& view, bool updatingOnly)
 {
     bool changed = false;
     for (std::size_t l = 0; l < m_data.size(); ++l) {
         auto& data = m_data[l];
-        if (!m_views[l].visible || !data.hasAnswer || data.overBudget)
+        if (!m_views[l].visible || !data.hasAnswer || data.overBudget || (updatingOnly && !data.state.updating))
             continue;
         const int64_t inView = countIntersecting(data.state.objects, view);
         if (inView != data.state.inView) {
@@ -342,7 +379,7 @@ void ResultsOverlayService::issueQuery(const core::Rect<double>& view)
     m_lastView = view;
     QueryJob job;
     for (std::size_t i = 0; i < m_views.size(); ++i)
-        if (m_views[i].visible)
+        if (m_views[i].visible && !m_data[i].state.updating)
             job.layers.push_back(static_cast<int>(i));
     if (job.layers.empty())
         return;
@@ -503,8 +540,8 @@ void ResultsOverlayService::queryLoop()
             try {
                 auto result = details->source->details(details->objectId);
                 post(generation, [this, id = details->objectId, result = std::move(result)] {
-                    if (m_selectedId != id)
-                        return;   // selection moved on
+                    if (m_selectedId != id || m_selectionSuspended)
+                        return;   // selection moved on, or its layer is being rewritten
                     if (result)
                         m_selectedDetails = result;
                     else
@@ -642,11 +679,163 @@ void ResultsOverlayService::runScan(const ScanJob& job)
     }
 }
 
+// ---------------------------------------------------------------- watch
+
+void ResultsOverlayService::startWatch(core::WatchFactory watcher)
+{
+    uint64_t attachGeneration = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_postMutex);
+        attachGeneration = ++m_attachGeneration;
+    }
+    std::optional<WatchJob> job;
+    if (watcher) {
+        job.emplace();
+        job->attachGeneration = attachGeneration;
+        job->watchFactory = std::move(watcher);
+        job->sourceFactory = m_factory;
+        // Without a watch nothing would ever end a running layer's update, so
+        // only a watched layer starts updating.
+        for (std::size_t i = 0; i < m_layers.size(); ++i) {
+            if (m_layers[i].stageState != "running")
+                continue;
+            job->seed.push_back(m_layers[i].name);
+            m_data[i].state.updating = true;
+            m_data[i].state.written.reset();
+        }
+    }
+    m_liveState = job ? LiveState::Watching : LiveState::Off;
+    m_liveReason.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_watchMutex);
+        m_watchJob = std::move(job);   // a running watch of an older attach stops on its own
+    }
+    m_watchCv.notify_all();
+}
+
+void ResultsOverlayService::watchLoop()
+{
+    for (;;) {
+        std::optional<WatchJob> job;
+        {
+            std::unique_lock<std::mutex> lock(m_watchMutex);
+            m_watchCv.wait(lock, [this] { return m_stopping || m_watchJob; });
+            if (m_stopping)
+                return;
+            job.swap(m_watchJob);
+        }
+        if (!currentAttach(job->attachGeneration))
+            continue;
+        try {
+            runWatch(*job);
+        } catch (...) {
+            // The watch is dropped; the overlay stays attached.
+            postUnavailable(job->attachGeneration, currentErrorMessage());
+        }
+    }
+}
+
+void ResultsOverlayService::runWatch(WatchJob& job)
+{
+    using Clock = std::chrono::steady_clock;
+    const uint64_t attachGeneration = job.attachGeneration;
+    const std::unique_ptr<core::ResultsWatch> watch = job.watchFactory();   // the watch thread's own
+    if (!watch)
+        throw core::ResultsError("cannot watch results");
+
+    core::ResultsChangeTracker tracker;
+    for (const auto& layer : job.seed)
+        tracker.seedRunning(kRunningAtAttach, {layer});
+    std::vector<core::ResultsLayerLive> posted = tracker.liveLayers();   // what startWatch marked
+    const auto coalesce = std::chrono::milliseconds(kLiveCoalesceMs);
+    auto lastPost = Clock::now() - coalesce;
+    const auto postLive = [&] {
+        auto live = tracker.liveLayers();
+        if (sameLive(live, posted))
+            return;
+        posted = live;
+        lastPost = Clock::now();
+        postWatch(attachGeneration, [this, live = std::move(live)] { applyLive(live); });
+    };
+
+    while (currentAttach(attachGeneration)) {
+        core::ResultsEvent event;
+        bool arrived = false;
+        try {
+            arrived = watch->next(kWatchWaitMs, event);
+        } catch (const core::ResultsLostPosition&) {
+            onLostPosition(job);
+            return;
+        }
+        if (!currentAttach(attachGeneration))
+            return;
+        if (arrived) {
+            tracker.apply(event);
+            if (Clock::now() - lastPost >= coalesce)
+                postLive();
+        } else {
+            postLive();   // a quiet moment: post what is still pending
+        }
+        if (tracker.refreshDue())
+            onRefreshDue(job, tracker.takeRefresh());
+    }
+}
+
+void ResultsOverlayService::onRefreshDue(WatchJob& /*job*/, core::ResultsRefreshRequest /*request*/)
+{
+    // The refresh is not built yet: the request is dropped, and a finished
+    // stage's layers keep the objects they held until a Reload.
+}
+
+void ResultsOverlayService::onLostPosition(WatchJob& /*job*/)
+{
+    // The refresh is not built yet: the watch is dropped, and nothing is
+    // watched until a Reload.
+}
+
+void ResultsOverlayService::applyLive(const std::vector<core::ResultsLayerLive>& live)
+{
+    for (std::size_t l = 0; l < m_data.size(); ++l) {
+        const auto it = std::find_if(live.begin(), live.end(),
+                                     [&](const core::ResultsLayerLive& x) { return x.layer == m_layers[l].name; });
+        auto& state = m_data[l].state;
+        const bool nowUpdating = it != live.end();
+        if (nowUpdating && !state.updating && m_selectedObject
+            && m_selectedObject->layer == static_cast<int>(l)) {
+            m_selectionSuspended = true;   // its details may no longer hold
+            m_selectedDetails.reset();
+        }
+        state.updating = nowUpdating;
+        state.written = nowUpdating ? it->written : std::nullopt;
+    }
+    notifyChanged();
+}
+
+bool ResultsOverlayService::updating(std::size_t layer) const
+{
+    return layer < m_data.size() && m_data[layer].state.updating;
+}
+
+ResultsOverlayService::LiveState ResultsOverlayService::liveState() const
+{
+    return m_liveState;
+}
+
+const std::string& ResultsOverlayService::liveUnavailableReason() const
+{
+    return m_liveReason;
+}
+
 // ---------------------------------------------------------------- posting
 
 bool ResultsOverlayService::current(uint64_t generation) const
 {
     return !m_stopping && m_generation == generation;
+}
+
+bool ResultsOverlayService::currentAttach(uint64_t attachGeneration) const
+{
+    return !m_stopping && m_attachGeneration == attachGeneration;
 }
 
 void ResultsOverlayService::post(uint64_t generation, std::function<void()> apply)
@@ -662,6 +851,29 @@ void ResultsOverlayService::post(uint64_t generation, std::function<void()> appl
         if (life.expired() || m_generation != generation)
             return;
         apply();
+    });
+}
+
+void ResultsOverlayService::postWatch(uint64_t attachGeneration, std::function<void()> apply)
+{
+    // As post(), against the attach generation.
+    std::lock_guard<std::mutex> lock(m_postMutex);
+    if (!currentAttach(attachGeneration))
+        return;
+    std::weak_ptr<int> life = m_life;
+    m_post([this, life, attachGeneration, apply = std::move(apply)] {
+        if (life.expired() || m_attachGeneration != attachGeneration)
+            return;
+        apply();
+    });
+}
+
+void ResultsOverlayService::postUnavailable(uint64_t attachGeneration, const std::string& message)
+{
+    postWatch(attachGeneration, [this, message] {
+        m_liveState = LiveState::Unavailable;
+        m_liveReason = message;
+        notifyChanged();
     });
 }
 
@@ -789,6 +1001,7 @@ core::Color ResultsOverlayService::layerColour(int layer) const
 
 std::optional<std::string> ResultsOverlayService::selectAt(core::PointF slidePoint)
 {
+    bool hitUpdating = false;
     for (int layer = static_cast<int>(m_data.size()) - 1; layer >= 0; --layer) {
         const auto& state = m_data[static_cast<std::size_t>(layer)].state;
         if (state.mode != LayerMode::Outlines)
@@ -796,14 +1009,20 @@ std::optional<std::string> ResultsOverlayService::selectAt(core::PointF slidePoi
         for (auto it = state.objects.rbegin(); it != state.objects.rend(); ++it) {
             if (!objectVisible(*it) || !core::resultContains(*it, slidePoint))
                 continue;
+            if (state.updating) {
+                hitUpdating = true;   // not selectable while rewritten; look below it
+                break;
+            }
             m_selectedId = it->id;
             m_selectedObject = *it;
             m_selectedDetails.reset();
+            m_selectionSuspended = false;
             requestDetails(it->id);
             return m_selectedId;
         }
     }
-    clearSelection();
+    if (!hitUpdating)
+        clearSelection();
     return std::nullopt;
 }
 
@@ -812,6 +1031,7 @@ void ResultsOverlayService::clearSelection()
     m_selectedId.reset();
     m_selectedObject.reset();
     m_selectedDetails.reset();
+    m_selectionSuspended = false;
 }
 
 void ResultsOverlayService::clearSelectionIfHidden()
@@ -827,7 +1047,12 @@ const std::optional<std::string>& ResultsOverlayService::selectedId() const
 
 const std::optional<core::ResultDetails>& ResultsOverlayService::selectedDetails() const
 {
-    return m_selectedDetails;
+    return m_selectionSuspended ? kNoDetails : m_selectedDetails;
+}
+
+bool ResultsOverlayService::selectionSuspended() const
+{
+    return m_selectionSuspended;
 }
 
 void ResultsOverlayService::setOnChanged(std::function<void()> callback)

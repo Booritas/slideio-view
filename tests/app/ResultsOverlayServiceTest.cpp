@@ -3,13 +3,18 @@
 #include "slideio/viewer/app/ResultsOverlayService.h"
 #include "slideio/viewer/core/OverviewGrid.h"
 #include "slideio/viewer/core/ResultsPalette.h"
+#include "slideio/viewer/core/ResultsWatch.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -73,9 +78,22 @@ struct FakeStore
     int siblingCalls = 0;
     std::map<std::string, core::ResultDetails> details;
     std::string queryError;                                 // non-empty: query throws it
+    /// Per factory call, when non-empty: the layer list that call's source
+    /// reads (the last entry for every later call), so a refresh can read a
+    /// changed list. Empty: every source reads `layers`.
+    std::vector<std::vector<core::ResultLayerInfo>> layersPerOpen;
+
+    bool offerWatcher = false;          // sources offer watcher()
+    std::string watchFactoryError;      // non-empty: the watch factory throws it
+    std::string nextError;              // non-empty: a watch's next() throws it
+    std::deque<core::ResultsEvent> events;   // what the watches' next() pops
+    std::condition_variable eventsCv;        // waits on `mutex`
+    int watchesOpened = 0;
+    std::atomic<int> watchesClosed{0};
 
     Gate queryGate;
     Gate scanGate;
+    Gate factoryGate;   // every factory call passes it
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -93,6 +111,60 @@ struct FakeStore
         std::unique_lock<std::mutex> lock(mutex);
         return cv.wait_for(lock, kTimeout, [&] { return pred(); });
     }
+
+    void push(core::ResultsEvent event) { push(std::vector<core::ResultsEvent>{std::move(event)}); }
+    /// Queues every event at once, so a watch sees them as one burst.
+    void push(std::vector<core::ResultsEvent> burst)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto& event : burst)
+                events.push_back(std::move(event));
+        }
+        eventsCv.notify_all();
+    }
+};
+
+core::ResultsEvent stageEvent(core::ResultsEventKind kind, const std::string& stage, std::vector<std::string> layers,
+                              int64_t objectCount = 0)
+{
+    core::ResultsEvent event;
+    event.kind = kind;
+    event.stage = stage;
+    event.layers = std::move(layers);
+    event.objectCount = objectCount;
+    return event;
+}
+
+class FakeWatch : public core::ResultsWatch
+{
+public:
+    explicit FakeWatch(std::shared_ptr<FakeStore> store) : m_store(std::move(store)) {}
+    ~FakeWatch() override
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_store->mutex);
+            ++m_store->watchesClosed;
+        }
+        m_store->cv.notify_all();
+    }
+
+    bool next(int timeoutMs, core::ResultsEvent& out) override
+    {
+        std::unique_lock<std::mutex> lock(m_store->mutex);
+        m_store->eventsCv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                   [&] { return !m_store->events.empty() || !m_store->nextError.empty(); });
+        if (!m_store->nextError.empty())
+            throw core::ResultsError(m_store->nextError);
+        if (m_store->events.empty())
+            return false;
+        out = std::move(m_store->events.front());
+        m_store->events.pop_front();
+        return true;
+    }
+
+private:
+    std::shared_ptr<FakeStore> m_store;
 };
 
 bool intersects(const core::Rect<double>& a, const core::Rect<double>& b)
@@ -103,13 +175,17 @@ bool intersects(const core::Rect<double>& a, const core::Rect<double>& b)
 class FakeResultsSource : public core::ResultsSource
 {
 public:
-    explicit FakeResultsSource(std::shared_ptr<FakeStore> store) : m_store(std::move(store)) {}
+    explicit FakeResultsSource(std::shared_ptr<FakeStore> store,
+                               std::optional<std::vector<core::ResultLayerInfo>> layers = std::nullopt)
+        : m_store(std::move(store)), m_layers(std::move(layers))
+    {
+    }
 
     core::ResultsProvenance provenance() const override { return {}; }
     std::vector<core::ResultLayerInfo> layers() const override
     {
         std::lock_guard<std::mutex> lock(m_store->mutex);
-        return m_store->layers;
+        return m_layers ? *m_layers : m_store->layers;
     }
 
     core::ResultQueryAnswer query(int layer, const core::Rect<double>& rect, int64_t budget) override
@@ -193,29 +269,53 @@ public:
     {
         if (!m_store->offerSibling)
             return {};
-        return [store = m_store]() -> std::unique_ptr<core::ResultsSource> {
+        return [store = m_store, layers = m_layers]() -> std::unique_ptr<core::ResultsSource> {
             {
                 std::lock_guard<std::mutex> lock(store->mutex);
                 ++store->siblingCalls;
             }
             store->cv.notify_all();
-            return std::make_unique<FakeResultsSource>(store);
+            return std::make_unique<FakeResultsSource>(store, layers);
+        };
+    }
+
+    core::WatchFactory watcher() const override
+    {
+        if (!m_store->offerWatcher)
+            return {};
+        return [store = m_store]() -> std::unique_ptr<core::ResultsWatch> {
+            {
+                std::lock_guard<std::mutex> lock(store->mutex);
+                if (!store->watchFactoryError.empty())
+                    throw core::ResultsError(store->watchFactoryError);
+                ++store->watchesOpened;
+            }
+            store->cv.notify_all();
+            return std::make_unique<FakeWatch>(store);
         };
     }
 
 private:
     std::shared_ptr<FakeStore> m_store;
+    std::optional<std::vector<core::ResultLayerInfo>> m_layers;   // empty: the store's
 };
 
 Service::SourceFactory factoryFor(const std::shared_ptr<FakeStore>& store)
 {
     return [store]() -> std::unique_ptr<core::ResultsSource> {
+        store->factoryGate.pass();
+        std::optional<std::vector<core::ResultLayerInfo>> layers;
         {
             std::lock_guard<std::mutex> lock(store->mutex);
             ++store->factoryCalls;
+            if (!store->layersPerOpen.empty()) {
+                const auto i = std::min(static_cast<std::size_t>(store->factoryCalls - 1),
+                                        store->layersPerOpen.size() - 1);
+                layers = store->layersPerOpen[i];
+            }
         }
         store->cv.notify_all();
-        return std::make_unique<FakeResultsSource>(store);
+        return std::make_unique<FakeResultsSource>(store, std::move(layers));
     };
 }
 
@@ -1014,4 +1114,257 @@ TEST_CASE("AttachThroughReuseFirstOpensOnce", "[ResultsOverlayService]")
     service.reload();   // a reload reads the store afresh
     std::lock_guard<std::mutex> lock(store->mutex);
     CHECK(store->factoryCalls == 1);
+}
+
+// ---------------------------------------------------------------- live updates
+
+namespace
+{
+
+using Kind = core::ResultsEventKind;
+using Live = Service::LiveState;
+
+/// Two layers: "tissue" (0) holds one small square away from the cells, so a
+/// click on a cell never falls through onto it; "cells" (1) holds two cells.
+std::shared_ptr<FakeStore> twoLayerStore()
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("tissue", 1), layerInfo("cells", 2)};
+    store->objects = {{square("t", 0, 120, 120, 10)},
+                      {square("c1", 1, 10, 10, 20), square("c2", 1, 60, 60, 20)}};
+    store->offerWatcher = true;
+    return store;
+}
+
+bool queriedLayerSince(FakeStore& store, std::size_t from, int layer)
+{
+    std::lock_guard<std::mutex> lock(store.mutex);
+    for (std::size_t i = from; i < store.queries.size(); ++i)
+        if (store.queries[i].first == layer)
+            return true;
+    return false;
+}
+
+std::size_t queryCount(FakeStore& store)
+{
+    std::lock_guard<std::mutex> lock(store.mutex);
+    return store.queries.size();
+}
+
+} // namespace
+
+TEST_CASE("NoWatcherReadsOff", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    ui.drain();
+    CHECK(service.liveState() == Live::Off);
+    CHECK(service.liveUnavailableReason().empty());
+}
+
+TEST_CASE("WatcherReadsWatching", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->offerWatcher = true;
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    ui.drain();
+    CHECK(service.liveState() == Live::Watching);
+    CHECK(service.attached());
+}
+
+TEST_CASE("WatcherFactoryErrorLeavesAttached", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->offerWatcher = true;
+    store->watchFactoryError = "no journal";
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(ui.drainUntil([&] { return service.liveState() == Live::Unavailable; }));
+    CHECK(service.attached());
+    CHECK(service.liveUnavailableReason() == "no journal");
+}
+
+TEST_CASE("RunningStopsQueriesForItsLayerOnPan", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] {
+        return service.layerState(0).mode == Mode::Outlines && service.layerState(1).mode == Mode::Outlines;
+    }));
+    CHECK(service.layerState(1).inView == 2);
+    CHECK_FALSE(service.layerState(1).updating);
+
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).updating; }));
+    CHECK(service.layerState(1).written == std::optional<int64_t>(0));
+    CHECK_FALSE(service.layerState(0).updating);
+
+    const std::size_t before = queryCount(*store);
+    service.requestView({70, 70, 100, 100});   // outside the grown rectangle: a new query
+    CHECK(service.layerState(1).inView == 1);  // c2 recounted from the held objects
+    REQUIRE(store->waitFor([&] { return store->queriesReturned >= static_cast<int>(before) + 1; }));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).inView == 1; }));
+    CHECK(queriedLayerSince(*store, before, 0));
+    CHECK_FALSE(queriedLayerSince(*store, before, 1));
+    CHECK(service.layerState(1).objects.size() == 2);   // held, not replaced
+}
+
+TEST_CASE("ObjectsAddedCountsAreCoalesced", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->offerWatcher = true;
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    ui.drain();
+    const int before = ui.posted();
+
+    std::vector<core::ResultsEvent> burst;
+    for (int i = 0; i < 10; ++i)
+        burst.push_back(stageEvent(Kind::ObjectsAdded, "seg", {"cells"}, 100));
+    store->push(std::move(burst));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).written == std::optional<int64_t>(1000); }));
+    CHECK(service.layerState(0).updating);
+    CHECK(ui.posted() - before < 10);
+}
+
+TEST_CASE("SelectionOnUpdatingLayerIsSuspended", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    core::ResultDetails details;
+    details.layer = "cells";
+    store->details["c1"] = details;
+    store->details["c2"] = details;
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).mode == Mode::Outlines; }));
+    REQUIRE(service.selectAt({15, 15}) == std::optional<std::string>("c1"));
+    REQUIRE(ui.drainUntil([&] { return service.selectedDetails().has_value(); }));
+    CHECK_FALSE(service.selectionSuspended());
+
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.selectionSuspended(); }));
+    CHECK(service.selectedId() == std::optional<std::string>("c1"));
+    CHECK_FALSE(service.selectedDetails().has_value());
+
+    CHECK_FALSE(service.selectAt({65, 65}).has_value());   // c2: on the updating layer
+    CHECK(service.selectionSuspended());
+    CHECK(service.selectedId() == std::optional<std::string>("c1"));
+    std::lock_guard<std::mutex> lock(store->mutex);
+    CHECK(store->detailsCalls == std::vector<std::string>{"c1"});
+}
+
+TEST_CASE("ShowingAnUpdatingLayerIssuesNoQuery", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).mode == Mode::Outlines; }));
+
+    auto view = service.layerView(1);
+    view.visible = false;
+    service.setLayerView(1, view);
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).updating; }));
+
+    const std::size_t before = queryCount(*store);
+    view.visible = true;
+    service.setLayerView(1, view);   // layer 0 is queried again (settings changed), layer 1 is not
+    REQUIRE(store->waitFor([&] { return store->queriesReturned >= static_cast<int>(before) + 1; }));
+    ui.drain();
+    CHECK(queriedLayerSince(*store, before, 0));
+    CHECK_FALSE(queriedLayerSince(*store, before, 1));
+    CHECK(service.layerState(1).mode == Mode::Hidden);
+}
+
+TEST_CASE("DetachStopsWatcher", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->offerWatcher = true;
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    ui.drain();
+
+    const auto start = std::chrono::steady_clock::now();
+    service.detach();
+    CHECK(service.liveState() == Live::Off);
+    REQUIRE(store->waitFor([&] { return store->watchesClosed == 1; }));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+}
+
+TEST_CASE("DestructorJoinsWatchThread", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->offerWatcher = true;
+    UiQueue ui;
+    auto service = std::make_unique<Service>(ui.poster());
+    service->attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+
+    const auto start = std::chrono::steady_clock::now();
+    service.reset();   // the watch is blocked in next()
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    CHECK(store->watchesClosed == 1);
+    ui.drain();
+}
+
+TEST_CASE("WatchErrorMakesUnavailable", "[ResultsOverlayService]")
+{
+    auto store = std::make_shared<FakeStore>();
+    store->layers = {layerInfo("cells", 1)};
+    store->objects = {{square("a", 0, 10, 10, 20)}};
+    store->offerWatcher = true;
+    store->nextError = "gone";
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(ui.drainUntil([&] { return service.liveState() == Live::Unavailable; }));
+    CHECK(service.liveUnavailableReason() == "gone");
+    CHECK(service.attached());
+    REQUIRE(store->waitFor([&] { return store->watchesClosed == 1; }));   // the watch was dropped
+
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).mode == Mode::Outlines; }));
+    CHECK(service.layerState(0).inView == 1);
+}
+
+TEST_CASE("RunningLayerAtAttachStartsUpdating", "[ResultsOverlayService]")
+{
+    auto store = twoLayerStore();
+    store->layers[1].stageState = "running";
+    UiQueue ui;
+    Service service(ui.poster());
+    service.attach(factoryFor(store), kScene);
+    CHECK(service.layerState(1).updating);
+    CHECK_FALSE(service.layerState(1).written.has_value());
+    CHECK_FALSE(service.layerState(0).updating);
+
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).mode == Mode::Outlines; }));
+    CHECK_FALSE(queriedLayerSince(*store, 0, 1));
 }
