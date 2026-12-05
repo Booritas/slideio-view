@@ -280,3 +280,59 @@ TEST_CASE("ProcessorWorkspaceSourceTest: ReadOnlySeesObjectsCommittedAfterOpen",
     CHECK(answer.inView == 31);
     CHECK(answer.objects.size() == 31);
 }
+
+TEST_CASE("ProcessorWorkspaceSourceTest: RunningLayerIsListedWithCompletedCount", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    fixture->setNucleiRunning(10);
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    const auto layers = source->layers();
+    REQUIRE(layers.size() > static_cast<size_t>(kNuclei));
+    CHECK(layers[kNuclei].name == "nuclei");
+    CHECK(layers[kNuclei].objectCount == 30);
+    CHECK(layers[kNuclei].stageState == "running");
+    CHECK(source->query(kNuclei, kWholeRect, 100).inView == 30);
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: FailedLayerStaysListed", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    fixture->addFailedLayer("vessels");
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    const auto layers = source->layers();
+    auto it = std::find_if(layers.begin(), layers.end(), [](const auto& l) { return l.name == "vessels"; });
+    REQUIRE(it != layers.end());
+    CHECK(it->objectCount == 0);
+    CHECK(it->stageState == "failed");
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: EmptyWorkspaceListsNothing", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    fixture->addEmptyLayer("empty");
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    const auto layers = source->layers();
+    CHECK(std::none_of(layers.begin(), layers.end(), [](const auto& l) { return l.name == "empty"; }));
+}
+
+TEST_CASE("ProcessorWorkspaceSourceTest: FailedOutranksRunning", "[infra][ProcessorWorkspaceSource]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    auto fixture = ProcessorFixture::create(tempPath(temporary));
+    fixture->setNucleiRunning(1);
+    fixture->failRunningNucleiStage();
+    {
+        auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+        CHECK(source->layers().at(kNuclei).stageState == "failed");
+    }
+    fixture->setNucleiRunning(1);
+    auto source = ProcessorWorkspaceSource::open(tempPath(temporary));
+    CHECK(source->layers().at(kNuclei).stageState == "failed");
+}

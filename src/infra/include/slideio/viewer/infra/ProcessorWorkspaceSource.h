@@ -15,6 +15,11 @@ namespace slideio::viewer::infra
 /// in ResultObject refer to that list. Queries and details read the store
 /// afresh, so objects committed by a writer after open() are seen.
 ///
+/// A layer is listed when it holds completed objects, or when a stage writing it is
+/// Running or Failed (a failed stage's output is discarded, so it would vanish).
+/// Its object count covers completed stages only, matching what a query returns.
+/// stageState is "failed", "running", "stale" or "", in that priority.
+///
 /// Not thread-safe: use one instance per thread.
 class ProcessorWorkspaceSource : public core::ResultsSource
 {
