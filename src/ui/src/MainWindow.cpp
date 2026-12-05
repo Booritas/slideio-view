@@ -3590,10 +3590,15 @@ MainWindow::MainWindow(QWidget* parent)
     m_impl->results->setOnLayersChanged([this]() { m_impl->resultsPanel->scheduleRebuild(); });
     // A live refresh landed: one status-bar line and one log line naming each
     // refreshed layer with its new count, so a change nobody pressed for is seen.
-    m_impl->results->setOnRefreshed([this](const std::vector<int>& refreshedLayers) {
+    m_impl->results->setOnRefreshed([this](const std::vector<int>& refreshedLayers, const std::string& reason) {
         app::ResultsOverlayService* service = m_impl->results.get();
-        if (!m_impl->viewportWidget->isSlideOpen() || m_impl->viewportWidget->resultsService() != service
-            || refreshedLayers.empty()) {
+        if (!m_impl->viewportWidget->isSlideOpen() || m_impl->viewportWidget->resultsService() != service) {
+            return;
+        }
+        if (reason == app::ResultsOverlayService::kLostPositionReason) {
+            spdlog::warn("Processing results: the journal position was lost; every layer was read again");
+        }
+        if (refreshedLayers.empty()) {
             return;
         }
         const std::vector<core::ResultLayerInfo>& layers = service->layers();
@@ -3613,7 +3618,7 @@ MainWindow::MainWindow(QWidget* parent)
         }
         m_impl->statusBarManager->showTransientMessage(
             tr("Processing results updated: %1").arg(QString::fromUtf8(joined.c_str())));
-        spdlog::info("Processing results refreshed: {}", joined);
+        spdlog::info("Processing results refreshed ({}): {}", reason, joined);
     });
     m_impl->results->setOnError([this](const std::string& message) {
         // The service has already detached. The box is shown from a fresh

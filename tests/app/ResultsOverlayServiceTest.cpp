@@ -1509,11 +1509,15 @@ struct TissueRefresh
     std::shared_ptr<const core::OverviewGrid> cellsGridBefore;
     std::size_t scansBefore = 0;
     std::vector<std::vector<int>> refreshed;   ///< what onRefreshed received
+    std::vector<std::string> reasons;          ///< and the reason it was given
 };
 
 void refreshTissue(Service& service, UiQueue& ui, const std::shared_ptr<FakeStore>& store, TissueRefresh& run)
 {
-    service.setOnRefreshed([&run](const std::vector<int>& layers) { run.refreshed.push_back(layers); });
+    service.setOnRefreshed([&run](const std::vector<int>& layers, const std::string& reason) {
+        run.refreshed.push_back(layers);
+        run.reasons.push_back(reason);
+    });
     attachScanned(service, ui, store);
     run.tissueGridBefore = service.layerState(0).grid;
     run.cellsGridBefore = service.layerState(1).grid;
@@ -1568,6 +1572,7 @@ TEST_CASE("OnRefreshedNamesRefreshedLayers", "[ResultsOverlayService]")
     refreshTissue(service, ui, store, run);
 
     CHECK(run.refreshed == std::vector<std::vector<int>>{{0}});
+    CHECK(run.reasons == std::vector<std::string>{"stage 'seg' complete"});
 }
 
 TEST_CASE("NewLayerAppearsWithDefaultView", "[ResultsOverlayService]")
@@ -1580,7 +1585,7 @@ TEST_CASE("NewLayerAppearsWithDefaultView", "[ResultsOverlayService]")
     int layersChanged = 0;
     int refreshes = 0;
     service.setOnLayersChanged([&] { ++layersChanged; });
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     attachShown(service, ui, store);
     auto tissueView = service.layerView(0);
     tissueView.colour = core::Color{7, 8, 9, 255};
@@ -1613,7 +1618,9 @@ TEST_CASE("ClassChangeRefreshesClassifiedLayer", "[ResultsOverlayService]")
     int layersChanged = 0;
     std::vector<std::vector<int>> refreshed;
     service.setOnLayersChanged([&] { ++layersChanged; });
-    service.setOnRefreshed([&](const std::vector<int>& layers) { refreshed.push_back(layers); });
+    service.setOnRefreshed([&](const std::vector<int>& layers, const std::string&) {
+        refreshed.push_back(layers);
+    });
     attachShown(service, ui, store);
     const std::size_t tissueObjects = service.layerState(0).objects.size();
     const std::size_t before = queryCount(*store);
@@ -1639,7 +1646,7 @@ TEST_CASE("SelectionRestoredWhenFound", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     int refreshes = 0;
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     attachShown(service, ui, store);
     REQUIRE(service.selectAt({15, 15}) == std::optional<std::string>("c1"));
     REQUIRE(ui.drainUntil([&] { return service.selectedDetails().has_value(); }));
@@ -1665,7 +1672,7 @@ TEST_CASE("SelectionClearedWhenGone", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     int refreshes = 0;
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     attachShown(service, ui, store);
     REQUIRE(service.selectAt({15, 15}) == std::optional<std::string>("c1"));
     REQUIRE(ui.drainUntil([&] { return service.selectedDetails().has_value(); }));
@@ -1691,7 +1698,7 @@ TEST_CASE("RefreshedLayerIsRequeried", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     int refreshes = 0;
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     attachShown(service, ui, store);
     const std::size_t before = queryCount(*store);
 
@@ -1719,7 +1726,11 @@ TEST_CASE("LostPositionRefreshesEverything", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     std::vector<std::vector<int>> refreshed;
-    service.setOnRefreshed([&](const std::vector<int>& layers) { refreshed.push_back(layers); });
+    std::vector<std::string> reasons;
+    service.setOnRefreshed([&](const std::vector<int>& layers, const std::string& reason) {
+        refreshed.push_back(layers);
+        reasons.push_back(reason);
+    });
     attachScanned(service, ui, store);
     std::size_t scansBefore = 0;
     {
@@ -1733,6 +1744,7 @@ TEST_CASE("LostPositionRefreshesEverything", "[ResultsOverlayService]")
         return refreshed.size() == 1 && service.layerState(0).grid && service.layerState(1).grid;
     }));
     CHECK(refreshed[0] == std::vector<int>{0, 1});
+    CHECK(reasons == std::vector<std::string>{"journal position lost"});
     auto scans = scansSince(*store, scansBefore);
     std::sort(scans.begin(), scans.end());
     CHECK(scans == std::vector<int>{0, 1});
@@ -1752,7 +1764,7 @@ TEST_CASE("RefreshSourceErrorMakesUnavailable", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     int refreshes = 0;
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     attachShown(service, ui, store);
     {
         std::lock_guard<std::mutex> lock(store->mutex);
@@ -1787,7 +1799,7 @@ TEST_CASE("RefreshOfStaleAttachIsDropped", "[ResultsOverlayService]")
     UiQueue ui;
     Service service(ui.poster());
     int refreshes = 0;
-    service.setOnRefreshed([&](const std::vector<int>&) { ++refreshes; });
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
     service.attach(factoryFor(first), kScene);
     REQUIRE(first->waitFor([&] { return first->watchesOpened == 1; }));
     first->factoryGate.close();
@@ -1807,4 +1819,114 @@ TEST_CASE("RefreshOfStaleAttachIsDropped", "[ResultsOverlayService]")
     CHECK(service.layers()[0].name == "second");
     std::lock_guard<std::mutex> lock(first->mutex);
     CHECK(first->factoryCalls == 2);
+}
+
+TEST_CASE("RunningAtAttachEndsWhenItsStageCompletes", "[ResultsOverlayService]")
+{
+    auto changed = twoLayerStore()->layers;
+    changed[1].objectCount = 3;
+    auto store = refreshableStore(changed);
+    store->layers[1].stageState = "running";
+    store->layersPerOpen[0][1].stageState = "running";
+    UiQueue ui;
+    Service service(ui.poster());
+    int refreshes = 0;
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).mode == Mode::Outlines; }));
+    REQUIRE(service.layerState(1).updating);
+    const std::size_t before = queryCount(*store);
+
+    {
+        std::lock_guard<std::mutex> lock(store->mutex);
+        store->objects[1].push_back(square("c3", 1, 40, 10, 10));
+    }
+    // The real stage's name: the watch has never seen it before.
+    store->push(stageEvent(Kind::StageRunning, "segment-nuclei", {"cells"}));
+    store->push(stageEvent(Kind::StageComplete, "segment-nuclei", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return refreshes == 1; }));
+    CHECK_FALSE(service.layerState(1).updating);
+    CHECK_FALSE(service.layerState(1).written.has_value());
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).objects.size() == 3; }));
+    CHECK(queriedLayerSince(*store, before, 1));
+    CHECK(service.layerState(1).mode == Mode::Outlines);
+}
+
+TEST_CASE("RunningAtAttachWithUnchangedCountIsRefreshed", "[ResultsOverlayService]")
+{
+    auto store = refreshableStore(twoLayerStore()->layers);
+    store->layers[1].stageState = "running";
+    store->layersPerOpen[0][1].stageState = "running";
+    UiQueue ui;
+    Service service(ui.poster());
+    std::vector<std::vector<int>> refreshed;
+    service.setOnRefreshed([&](const std::vector<int>& layers, const std::string&) {
+        refreshed.push_back(layers);
+    });
+    service.attach(factoryFor(store), kScene);
+    REQUIRE(store->waitFor([&] { return store->watchesOpened == 1; }));
+    service.requestView({0, 0, 100, 100});
+    REQUIRE(ui.drainUntil([&] { return service.layerState(0).mode == Mode::Outlines; }));
+
+    // Only the completion is seen, and it leaves the count as it was at attach.
+    store->push(stageEvent(Kind::StageComplete, "segment-nuclei", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return refreshed.size() == 1; }));
+    CHECK(refreshed[0] == std::vector<int>{1});
+    CHECK_FALSE(service.layerState(1).updating);
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).mode == Mode::Outlines; }));
+    CHECK(service.layerState(1).inView == 2);
+}
+
+TEST_CASE("CompletedLayerStaysUpdatingUntilItsRefreshLands", "[ResultsOverlayService]")
+{
+    auto changed = twoLayerStore()->layers;
+    changed[1].objectCount = 3;
+    auto store = refreshableStore(changed);
+    UiQueue ui;
+    Service service(ui.poster());
+    int refreshes = 0;
+    service.setOnRefreshed([&](const std::vector<int>&, const std::string&) { ++refreshes; });
+    attachShown(service, ui, store);
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).updating; }));
+    // Past the coalescing interval, so a live post would not be held back by it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2 * Service::kLiveCoalesceMs));
+
+    store->factoryGate.close();
+    store->push(stageEvent(Kind::StageComplete, "seg", {"cells"}));
+    REQUIRE(store->factoryGate.waitEntered(2));   // the refresh's open is held there
+    ui.drain();   // anything the watch posted before it opened the refresh
+    CHECK(service.layerState(1).updating);
+    CHECK(refreshes == 0);
+
+    store->factoryGate.open();
+    REQUIRE(ui.drainUntil([&] { return refreshes == 1; }));
+    CHECK_FALSE(service.layerState(1).updating);
+}
+
+TEST_CASE("UnrelatedRefreshKeepsAnUpdatingLayersObjects", "[ResultsOverlayService]")
+{
+    auto changed = twoLayerStore()->layers;
+    changed[0].objectCount = 2;   // the unrelated stage's layer
+    changed[1].objectCount = 0;   // discarded by its own stage, which is still running
+    auto store = refreshableStore(changed);
+    UiQueue ui;
+    Service service(ui.poster());
+    std::vector<std::vector<int>> refreshed;
+    service.setOnRefreshed([&](const std::vector<int>& layers, const std::string&) {
+        refreshed.push_back(layers);
+    });
+    attachShown(service, ui, store);
+    store->push(stageEvent(Kind::StageRunning, "seg", {"cells"}));
+    REQUIRE(ui.drainUntil([&] { return service.layerState(1).updating; }));
+
+    store->push(stageEvent(Kind::StageRunning, "tissue-seg", {"tissue"}));
+    store->push(stageEvent(Kind::StageComplete, "tissue-seg", {"tissue"}));
+    REQUIRE(ui.drainUntil([&] { return refreshed.size() == 1; }));
+    CHECK(refreshed[0] == std::vector<int>{0});
+    CHECK(service.layerState(1).updating);
+    CHECK(service.layerState(1).objects.size() == 2);   // held, not blanked
+    CHECK(service.layerState(1).mode == Mode::Outlines);
 }

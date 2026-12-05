@@ -759,7 +759,10 @@ void ResultsOverlayService::runWatch(WatchJob& job)
                 return;
             if (arrived) {
                 tracker.apply(event);
-                if (Clock::now() - lastPost >= coalesce)
+                // Not when a refresh is due: it carries the updating layers, and
+                // a live post now would show a completed layer's discarded
+                // objects as current until the refresh lands.
+                if (!tracker.refreshDue() && Clock::now() - lastPost >= coalesce)
                     postLive();
             } else {
                 postLive();   // a quiet moment: post what is still pending
@@ -831,7 +834,7 @@ bool ResultsOverlayService::onLostPosition(WatchJob& job)
         refresh->request.forcedLayers.erase(
             std::unique(refresh->request.forcedLayers.begin(), refresh->request.forcedLayers.end()),
             refresh->request.forcedLayers.end());
-        refresh->request.reason = "journal position lost";
+        refresh->request.reason = kLostPositionReason;
         postWatch(job.attachGeneration, [this, refresh] { applyRefresh(*refresh); });
         job.watchFactory = std::move(watcher);
         job.seed = std::move(seed);
@@ -867,7 +870,22 @@ void ResultsOverlayService::applyRefresh(Refresh& refresh)
     std::vector<bool> unfinished(m_data.size());
     for (std::size_t l = 0; l < m_data.size(); ++l)
         unfinished[l] = m_data[l].state.scanQueued && !m_data[l].state.grid;
-    const auto plan = core::planResultsRefresh(m_layers, refresh.layers, refresh.request.forcedLayers, unfinished);
+    auto plan = core::planResultsRefresh(m_layers, refresh.layers, refresh.request.forcedLayers, unfinished);
+    // A layer still updating carries by name whatever its counts or the forced
+    // list say: mid-run they mean nothing, it keeps showing the objects it held,
+    // and its own completion forces it later.
+    for (std::size_t n = 0; n < refresh.layers.size(); ++n) {
+        const auto& name = refresh.layers[n].name;
+        if (!std::any_of(refresh.live.begin(), refresh.live.end(),
+                         [&](const core::ResultsLayerLive& x) { return x.layer == name; }))
+            continue;
+        const auto old = std::find_if(m_layers.begin(), m_layers.end(),
+                                      [&](const core::ResultLayerInfo& x) { return x.name == name; });
+        if (old != m_layers.end()) {
+            plan[n].carry = true;
+            plan[n].carryFrom = static_cast<int>(old - m_layers.begin());
+        }
+    }
     const bool listChanged = core::resultLayerListChanged(m_layers, refresh.layers);
     const std::optional<core::ResultObject> selected = remapSelection(refresh.layers);
     const std::optional<std::string> selectedId = m_selectedId;
@@ -953,7 +971,7 @@ void ResultsOverlayService::applyRefresh(Refresh& refresh)
     if (listChanged && m_onLayersChanged)
         m_onLayersChanged();
     if (m_onRefreshed)
-        m_onRefreshed(refreshed);
+        m_onRefreshed(refreshed, refresh.request.reason);
     notifyChanged();
 }
 
@@ -1278,7 +1296,8 @@ void ResultsOverlayService::setOnLayersChanged(std::function<void()> callback)
     m_onLayersChanged = std::move(callback);
 }
 
-void ResultsOverlayService::setOnRefreshed(std::function<void(const std::vector<int>&)> callback)
+void ResultsOverlayService::setOnRefreshed(
+    std::function<void(const std::vector<int>& refreshedLayers, const std::string& reason)> callback)
 {
     m_onRefreshed = std::move(callback);
 }
