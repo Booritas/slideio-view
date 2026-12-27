@@ -150,7 +150,7 @@ TEST_CASE("builtLevelCacheKeyFor fills the key from the identity", "[BuiltLevelC
     }
 }
 
-TEST_CASE("stain tag distinguishes keys and the format version is 4", "[BuiltLevelCache]")
+TEST_CASE("stain tag distinguishes keys and the format version is 5", "[BuiltLevelCache]")
 {
     BuiltLevelCacheKey a = baseKey();
     BuiltLevelCacheKey b = baseKey();
@@ -158,7 +158,7 @@ TEST_CASE("stain tag distinguishes keys and the format version is 4", "[BuiltLev
     b.stainTag = "HED";
     CHECK(a != b);
     CHECK(builtLevelCacheKeyName(a) != builtLevelCacheKeyName(b));
-    CHECK(kBuiltLevelCacheFormatVersion == 4);
+    CHECK(kBuiltLevelCacheFormatVersion == 5);
 }
 
 TEST_CASE("colorProfileFingerprint", "[BuiltLevelCache]")
