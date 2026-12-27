@@ -21,7 +21,9 @@ namespace slideio::viewer::core
 // 3: extern/slideio moved to c56bd092 (StainSeparation transformation).
 // 4: the key gained stainTag, naming the stain rendition a build was made in;
 //    an older header has no such field and is a miss.
-constexpr int kBuiltLevelCacheFormatVersion = 4;
+// 5: extern/slideio moved to 1ddadb4c (TIFF/OME-TIFF resolution-unit fixes,
+//    ImageDriverManager::initialize guarded by call_once).
+constexpr int kBuiltLevelCacheFormatVersion = 5;
 constexpr int64_t kCacheTemporaryMaxAgeSeconds = 86400;
 
 /// Everything that decides whether a stored build may stand in for a fresh one.
