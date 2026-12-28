@@ -62,6 +62,7 @@ Delivers a usable slide viewer -- open, navigate, and view slides locally with f
 8. `AutoSaver` (debounced 2s + periodic 30s).
 9. Annotation import (QuPath GeoJSON, ASAP XML) and export (GeoJSON, CSV).
 10. Measurement calibration with manual override, warning badges.
+11. Brush and Wand region tools. Not in the original plan; requested and landed 2026-12-28 (`docs/superpowers/specs/2026-12-28-annotation-brush-wand-design.md`).
 
 **Milestone:** Full annotation workflow -- create, edit, undo/redo, save, reload, import/export. Measurements with calibrated units.
 

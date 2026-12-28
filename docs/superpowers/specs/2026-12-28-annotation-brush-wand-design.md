@@ -120,13 +120,12 @@ change, none of the fourteen exhaustive dispatch sites fire. `typeOf` reports
 Polygon, the properties panel shows area and perimeter, the list says
 Polygon, GeoJSON writes a Polygon ring.
 
-A Clipper2 result is a simple ring, so `core::isSelfIntersecting` is false
-and the area is never withheld. A brush or wand edit of a hand-drawn polygon
-that *was* self-intersecting resolves it: the arithmetic runs with Clipper's
-**EvenOdd** fill rule, so the resolved interior is exactly the interior the
-painter filled and `hitTest` answered before the edit (both are even-odd), and
-the measured area, previously withheld, becomes available. No other interior
-would be defensible.
+A Clipper2 result is normally a simple ring, so `core::isSelfIntersecting` is
+false and the area is shown; §5.1 records the one exception, a vertex exactly
+on an edge. The arithmetic runs with Clipper's **EvenOdd** fill rule, the rule
+the painter and `hitTest` use. A selected polygon that crosses itself is **not
+a target** (§7.1): resolved even-odd, a bow-tie is two pieces, so every stamp
+that did not bridge them would be refused as a split.
 
 ## 5. Region arithmetic — `core::AnnotationRegion`
 
@@ -150,9 +149,13 @@ PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance); /
 
 ### 5.1 Union and difference
 
-Both run Clipper2 on `PathsD` with precision 3 (coordinates rounded to
-0.001 level-0 px; a slide of 10⁶ px stays far inside int64), EvenOdd fill,
-and classify the output:
+Both run Clipper2's integer `Clipper64` on the implementation's own grid of
+10⁶ steps per level-0 pixel (`kRegionPrecisionDecimals` = 6), EvenOdd fill, and
+classify the output. A slide of 10⁶ px maps to 10¹², far inside Clipper64's
+range. `PathsD` was not used because it scales by a power of two, which does
+not keep decimal vertices; three decimals were not enough because rounding to
+0.001 px left small crossings that made `core::measure()` withhold the area.
+An edit therefore rounds every vertex of the ring to 10⁻⁶ px.
 
 | Output | Result |
 |---|---|
@@ -168,8 +171,14 @@ base is returned untouched by the caller, and the ui says why (§5.4).
 `regionUnion` with an empty base (the first stamp of a new shape) returns the
 stamp itself.
 
-The result is simplified to Clipper's own output (collinear points removed);
-the caller decides when to run `simplifiedRing` (§5.3).
+`PreserveCollinear` is on, so collinear vertices the user placed survive and
+`NoChange` stays meaningful. Nothing is simplified here; the caller decides
+when to run `simplifiedRing` (§5.3).
+
+**Known limitation.** A vertex lying exactly on another edge, or within one
+grid step of it, can survive in the result. `core::isSelfIntersecting` counts
+that as a crossing, so `core::measure()` withholds the area of such a polygon
+until it is edited again. It is rare and was accepted.
 
 ### 5.2 The brush stamp
 
@@ -184,8 +193,10 @@ what the radius already encodes).
 
 ### 5.3 Simplification
 
-Clipper2's `SimplifyPath` (Ramer–Douglas–Peucker) with a tolerance in slide
-units. A union of hundreds of capsules carries thousands of near-collinear
+Clipper2's `SimplifyPath`, which removes vertices greedily by their distance
+from the line through their neighbours, with a tolerance in slide units. When
+the simplified ring would cross or touch itself, `simplifiedRing` returns its
+input unchanged. A union of hundreds of capsules carries thousands of near-collinear
 vertices along each edge; a wand contour is a staircase of pixel edges.
 
 **A new shape is simplified once, at commit**, with a tolerance of
@@ -199,8 +210,8 @@ serializer's invariant explicit.
 RDP over a hand-drawn or imported polygon would move vertices the pathologist
 placed, by an amount that depends on the zoom the edit happened at — the
 objection §3 raises against mask arithmetic, and the anti-goal of §2. An edit
-keeps Clipper's own output (collinear points removed, nothing else), so the
-untouched part of the ring keeps its vertices exactly and the no-op test of
+keeps Clipper's own output, collinear vertices included, so the untouched part
+of the ring keeps its vertices to within the 10⁻⁶ px grid and the no-op test of
 §7.4 stays meaningful. Only the *stamp* is simplified before union, which for
 the brush is nothing (a capsule is already minimal) and for the wand is the
 pre-union pass below.
@@ -221,6 +232,14 @@ existing `annotationEditBlocked` signal:
 - `WouldMakeHole`: "That would make a hole; holes are not supported yet."
 - `WouldEmpty`: "Erasing everything is not allowed; delete the annotation
   instead."
+- `WouldSplit` while adding: "That does not touch the selected shape; a shape
+  is one piece." A Shift stroke begun outside the shape drops its stamps until
+  one touches it, so the shape grows only from the point of contact.
+
+One refusal comes at the press, not at a stamp. When the selected polygon
+crosses itself and the press is inside it, or Shift, Alt or Ctrl is held:
+"This shape crosses itself; the brush can only edit a shape that is one piece."
+A plain press outside it draws a new shape.
 
 `NoChange` is silent (an Alt stroke that never touched the shape).
 
@@ -309,7 +328,7 @@ StrokeTargetDecision regionStrokeTarget(const std::optional<core::Annotation>& s
 ```
 
 - The selected annotation is a candidate only when it is a **closed polygon**
-  (`typeOf == Polygon`).
+  (`typeOf == Polygon`) that does not cross itself (§5.4).
 - It is the target when the press is inside it or on its outline within
   `kHitToleranceScreenPixels`, or when **Shift** is held (QuPath's "add to
   the selected object from outside").
@@ -463,7 +482,7 @@ to Pan with the others, and both get the user-name gate of
 - `simplifiedRing` keeps `kMinPolygonVertices`, and a staircase of 1000 unit
   steps along a diagonal simplifies to ≤ 4 vertices at tolerance 1.
 - `regionDifference` of a notch from a hand-drawn 40-vertex polygon keeps
-  every vertex the capsule did not touch, bit for bit after the 0.001
+  every vertex the capsule did not touch, bit for bit after the 10⁻⁶
   rounding — the §5.3 promise for edits.
 
 **core — `AnnotationWandTest.cpp`**
@@ -532,6 +551,119 @@ Run against the installed build on `JP2K-33003-1.svs`:
 - **AS14** Export GeoJSON and reimport into a fresh scene: the brushed
   polygon round-trips; the measurements CSV has its area.
 
+### Results, 2026-12-28
+
+Run against the installed build of f286bc8 on `JP2K-33003-1.svs`, driven with
+synthetic input. **28 of 30 pass, 1 fails (AS29), 1 is partly run (AS22).**
+Checks AS16 to AS29 were added from the task reviews. Vertex counts and areas
+are read from the annotation file, in level-0 pixels.
+
+**How Alt was driven.** AltSnap, a window mover, was running on the test
+desktop and took every Alt+left-drag before the viewer saw it: with Alt held,
+the press did nothing at all. The Alt checks therefore held the real Alt key
+and posted the button messages straight to the viewer's window. This is the
+Linux window-manager problem of §7.1 occurring on Windows, and Ctrl worked
+throughout.
+
+- **AS1 pass.** Three Ctrl+wheel steps took the circle from 40 to 70 px with
+  "Brush: 70 px" in the status bar and the zoom unchanged at 7.5%. Two plain
+  wheel steps zoomed to 9.1% and the circle stayed 40 px.
+- **AS2 pass.** One drag made one Polygon, 37 vertices, selected and listed,
+  with area 158000 µm² and perimeter 3.03 mm in the panel. Undo read "Undo Draw
+  Polygon"; Ctrl+Z emptied the list and Ctrl+Y brought the row back.
+- **AS3 pass.** The same id grew from 4 626 528 to 4 941 443 px² under "Undo
+  Brush". Undo and redo returned exactly those two areas.
+- **AS4 pass.** Ctrl and Alt each cut a notch. An Alt dab inside gave the hole
+  message and changed nothing. An Alt drag through the middle gave the split
+  message and left the shape joined by a strip under a pixel wide. A notch that
+  starts more than a radius inside the edge also shows the hole message, for
+  its first stamps. Releasing Alt or Ctrl before the button committed the
+  notch as one step; whether focus loss or the button release did it was not
+  established.
+- **AS4b pass.** After the refused dab the Undo label and the file's
+  modification time were unchanged. The same held for a Ctrl+Shift stroke that
+  never touched the shape, which also showed no message.
+- **AS5 pass.** Without Shift a second polygon appeared. With Shift the
+  selected one grew from the point of contact, after the add-side message. A
+  Shift stroke that never touched it changed nothing.
+- **AS6 pass.** Escape removed a new stroke and snapped an edit back, Undo
+  label unchanged both times. The edit case rewrote the file with the same
+  vertices, because the live edit had already marked the scene as changed.
+- **AS7 pass.** Another window taking focus, `V`, and Ctrl+W each committed a
+  brush stroke in progress. The file held all five polygons after Ctrl+W and
+  the list showed five on reopen. Focus loss was not tried with the wand.
+- **AS8 pass.** A click on the vessel wall selected the wall (771 vertices) and
+  clicks on background selected the background, clipped at the window, with the
+  edge message. Clicks near the top and the bottom of the view landed where
+  they were made, neither mirrored nor offset.
+- **AS9 pass, with a limit.** Drags grew the region (3 477 808 to
+  5 370 220 px² on the wall, 8 177 381 to 14 628 393 px² on background), and
+  Ctrl+click removed a patch. **On textured tissue many samples are refused**,
+  because joining two ragged regions usually encloses a hole: at tolerance 21 a
+  120 px drag added nothing to its first sample. The message then speaks of
+  "the selected shape" although the stroke is making a new one.
+- **AS10 pass.** At one spot on the wall the wand gave 3 714 424 px² in RGB and
+  4 052 043 px² in H&E with residual. At another it gave 3 264 915 px² unmanaged
+  and 3 295 189 px² colour managed. Not run on a fluorescence slide.
+- **AS11 pass.** Tolerance 25, 15 and 5 gave 3 714 424, 92 593 and 708 px². The
+  step clamps at 1 and then counts 6, 11, 16, so 25 is not reachable again from
+  there without going through the top.
+- **AS12 pass.** With another instance holding the lock, all drawing tools
+  including Brush and Wand were disabled, `B` and `W` left Navigate checked,
+  and a drag created nothing.
+- **AS13 pass.** "Layer Diagnostic is locked" was shown and nothing changed, for
+  a new stroke and for brush, Ctrl+brush and wand inside a polygon on the locked
+  layer. With that layer open and a different, locked layer active, the polygon
+  could be edited.
+- **AS14 pass.** The GeoJSON ring had 96 positions for 95 vertices. Imported
+  into the emptied scene, all three annotations came back with equal ids and
+  equal geometry. The CSV row had `area_px2` 27569425.38, the file's own area.
+- **AS15 pass.** After a notch the three compared vertices of a clicked polygon
+  were within 5 × 10⁻⁷ px of where they were, which is the grid of §5.1, and
+  vertex editing showed all five corners in place.
+- **AS16 Preferences: pass.** With no stored values the dialog shows 40 px and
+  25. The fields stop at 400, 4, 120 and 1. Cancel changed nothing. OK stored
+  90 and 40, and after a restart the first brush dab was 90 screen px across
+  without Preferences being opened.
+- **AS17 Brush over a marker and a text: pass.** With the polygon selected,
+  strokes begun on a marker and on a text plate grew that polygon, and a Ctrl
+  stroke begun on the plate erased from it. No extra shape appeared.
+- **AS18 Long stroke: pass.** A stroke of about 500 moves in 2 s over a
+  594-vertex polygon, ending at 1024 vertices, was fully drawn when the last
+  move had been sent.
+- **AS19 Refused press on a locked layer: pass.** The press pans after the
+  message both for a new stroke and inside a polygon on the locked layer.
+- **AS20 Wand at 150%: pass.** Run with `QT_SCALE_FACTOR=1.5`, not a Windows
+  display setting. Contours followed the slide's edge and the pale central area
+  they were clicked on, near the top, the middle and the bottom of the view.
+- **AS21 Two wand clicks with no delay between them: pass.** Two polygons at the
+  two spots, and two undo steps.
+- **AS22 Wand right after a jump: partly run.** A click straight after fourteen
+  wheel steps, on a still blurry image, gave the region under the cursor. An
+  area with no tile drawn at all could not be produced, because coarse tiles
+  were always in the cache.
+- **AS23 List during a wand click: pass.** Fifteen captures over 0.7 s showed
+  one change, the new row.
+- **AS24 Wand beside a painted annotation: pass.** The region was identical, 660
+  vertices and 3 264 915 px², with and without a brushed shape over part of it.
+- **AS25 Self-crossing polygon: pass.** A press inside, a Shift press outside
+  and a Ctrl press inside each gave the refusal of §5.4. A plain press outside
+  drew a new shape.
+- **AS26 Wand exits: pass.** Escape left nothing, `V` committed, Ctrl+W
+  committed to the right file and nothing was stamped on the slide opened next.
+  With the slide panned out of view a click made no polygon, and the next stroke
+  worked.
+- **AS27 `W` and `B` in the list's filter box: pass.** They type letters.
+- **AS28 Ctrl+wheel during a stroke: pass.** The stroke and its circle kept
+  their width, and the circle took the new size after the release. Zooming with
+  the plain wheel during a stroke was not tried.
+- **AS29 Dashed circle while Alt or Ctrl is held (§8): FAIL, cosmetic.** Pressing
+  the key leaves the circle solid, and releasing it leaves the circle dashed,
+  until the pointer next moves. What the stroke does is right. The likely cause
+  is that the repaint reads `QGuiApplication::keyboardModifiers()`, which does
+  not yet include the key being pressed or released. A real keyboard repeats a
+  held key, which should correct the press after a moment but not the release.
+
 ## 12. Everywhere else
 
 - `conanfile.py` requires `clipper2/1.5.3`; root `CMakeLists.txt`
@@ -592,3 +724,44 @@ section named.
    discards or restores** (§7.4) — a long stroke is worth keeping, like typed
    text.
 8. **Brush radius fixed at the press** for the whole stroke (§7.3).
+
+## 15. Decisions during implementation
+
+Settled while building; each says what it costs.
+
+1. **The work was done on a feature branch in the main tree**, not in a separate
+   worktree, which would have needed its own Conan and SlideIO build.
+2. **`AnnotationShapeName` was not touched**: it switches over the annotation
+   type, not the tool, and both tools draw Polygons.
+3. **The preference setters on the viewport landed with the preferences**, ahead
+   of the stroke code that reads them.
+4. **Clipper64 on an own grid, with collinear vertices preserved**, in place of
+   `PathsD` (§5.1).
+5. **The grid went from 3 to 6 decimals** after 3 left crossings in about 0.2% of
+   random edits. A second Clipper pass meant to remove them removed none and was
+   taken out. An edit rounds vertices to 10⁻⁶ px.
+6. **`simplifiedRing` returns its input when simplifying would make the ring
+   cross itself.** It costs one quadratic check at commit.
+7. **A vertex touching an edge is accepted** as the limitation of §5.1.
+8. **A selected polygon that crosses itself is refused at the press** (§5.4),
+   and the rule lives in the pure `ui::regionStrokeTarget`. It costs one
+   quadratic check per press.
+9. **Undo and Redo are ignored during a stroke** (§7.4).
+10. **The active layer gates a new shape only; an edit is gated by the edited
+    shape's own layer** (§7.1). An edit therefore goes ahead on an open layer
+    while the active layer is locked.
+11. **A new-shape press the active layer refuses pans after the message**, as the
+    other drawing tools do.
+12. **A wand press while the previous request is pending renders a frame at
+    once** (`grabFramebuffer()`), so the first click is not lost. Reading the
+    last frame instead would have sampled the painted annotations.
+13. **A failed read-back is logged and stamps nothing**, and the rounding at a
+    device pixel ratio of 1.5 is pinned by tests.
+
+Two behaviours follow the spec as written and are recorded for the owner, who
+can overrule either:
+
+- **A wand click on the grey area outside the slide creates a polygon off the
+  slide.** Observed 2026-12-28: a four-vertex polygon the size of the window.
+- **The wand is served while tiles are still missing**, so over an area not yet
+  drawn it selects the flat background colour (§6.2, "whatever is drawn").
