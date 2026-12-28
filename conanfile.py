@@ -37,9 +37,11 @@ class SlideioViewerConan(ConanFile):
         self.options["qt/*"].shared = True
         self.options["qt/*"].qtshadertools = True
         self.options["qt/*"].opengl = "desktop"
-        # Qt's recipe pins brotli/1.1.0 for QtNetwork, which we do not use, and
-        # freetype/2.13.2's 2026-10-26 recipe revision requires brotli>=1.1.1,
-        # so a resolve without a warm Conan cache fails with a version conflict.
+        # QtNetwork is linked for local sockets only, and brotli serves nothing
+        # there but HTTP compression, so it stays off. Leaving it on would also
+        # break the resolve: Qt's recipe pins brotli/1.1.0, and freetype/2.13.2's
+        # 2026-10-26 recipe revision requires brotli>=1.1.1, so without a warm
+        # Conan cache it fails with a version conflict.
         self.options["qt/*"].with_brotli = False
         # The Z-coordinate variant of Clipper2 is unused and doubles its build.
         self.options["clipper2/*"].usingz = "OFF"

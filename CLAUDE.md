@@ -75,7 +75,7 @@ Infrastructure         →  SlideIOAdapter, BuiltPyramidSource, LruTileCache,
 | Logging | spdlog |
 | Compilers | MSVC 2022, GCC 12+, AppleClang 14+ |
 
-Clipper2 (`clipper2/1.5.3`, Boost licence) is linked **PRIVATE to `slideio-viewer-core`** and included only by `AnnotationRegion.cpp`. nlohmann_json is linked **PRIVATE to `slideio-viewer-core`** and used only by `AnnotationSerialization.cpp`; it must never appear in a core public header. The serializer uses `nlohmann::ordered_json`, not `nlohmann::json` — the default sorts keys alphabetically, which buries `slideId` and `schemaVersion` below the whole annotation array in a format chosen to be read in a text editor. Qt6::Network is still unused.
+Clipper2 (`clipper2/1.5.3`, Boost licence) is linked **PRIVATE to `slideio-viewer-core`** and included only by `AnnotationRegion.cpp`. nlohmann_json is linked **PRIVATE to `slideio-viewer-core`** and used only by `AnnotationSerialization.cpp`; it must never appear in a core public header. The serializer uses `nlohmann::ordered_json`, not `nlohmann::json` — the default sorts keys alphabetically, which buries `slideId` and `schemaVersion` below the whole annotation array in a format chosen to be read in a text editor. The app layer links Qt6::Network PRIVATE for the automation server's `QLocalServer`.
 
 ## Coding Conventions
 
@@ -100,7 +100,7 @@ Files:              PascalCase.h/.cpp   (TileCache.h, TileCache.cpp)
 | Target | Links Against |
 |--------|--------------|
 | `slideio-viewer-core` | nlohmann_json, Clipper2 (both PRIVATE); no Qt, by design |
-| `slideio-viewer-app` | core, Qt6::Core |
+| `slideio-viewer-app` | core, Qt6::Core; Qt6::Network (PRIVATE) |
 | `slideio-viewer-infra` | core (PUBLIC); SlideIO, spdlog, Qt6::Core (PRIVATE) |
 | `slideio-viewer-ui` | core, app, infra, Qt6::Widgets, Qt6::OpenGLWidgets |
 | `slideio-viewer` | ui, spdlog |

@@ -42,7 +42,7 @@ endif()
 find_package(SlideIO REQUIRED)
 
 # Conan-provided dependencies
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets OpenGLWidgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets OpenGLWidgets Network)
 find_package(nlohmann_json REQUIRED)
 find_package(clipper2 REQUIRED)
 find_package(spdlog REQUIRED)
@@ -308,18 +308,16 @@ endif()
 
 if(UNIX AND NOT APPLE)
     # No deployment tool ships for Linux, so the module set is named explicitly.
-    # These are the modules slideio-viewer-ui links, plus the DBus and XcbQpa
-    # libraries the xcb platform plugin pulls in.
+    # These are the modules slideio-viewer-ui and slideio-viewer-app link, plus
+    # the DBus and XcbQpa libraries the xcb platform plugin pulls in.
     get_filename_component(_qt_root "${_qt_bin_dir}" DIRECTORY)
 
     # Required: without any of these the application cannot reach its event loop,
     # so a missing one is worth stopping the build for.
-    set(_qt_libs_required Core Gui Widgets OpenGL OpenGLWidgets XcbQpa)
-    # Present only in some Qt builds. Conan's qt recipe defaults with_dbus=False
-    # and this project does not override it, so libQt6DBus.so is simply absent --
-    # a FATAL_ERROR on these would stop the Linux configure before a single
-    # object was compiled, over a library nothing here needs.
-    set(_qt_libs_optional Network DBus)
+    set(_qt_libs_required Core Gui Widgets OpenGL OpenGLWidgets Network XcbQpa)
+    # Conan's qt recipe defaults with_dbus=False and this project does not
+    # override it, so libQt6DBus.so is normally absent, and nothing here needs it.
+    set(_qt_libs_optional DBus)
 
     foreach(_mod ${_qt_libs_required} ${_qt_libs_optional})
         file(GLOB _qt_lib_files "${_qt_root}/lib/libQt6${_mod}.so*")

@@ -1,0 +1,127 @@
+#pragma once
+
+#include "slideio/viewer/app/JsonRpc.h"
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QMap>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+class QLocalServer;
+class QLocalSocket;
+
+namespace slideio::viewer::app
+{
+
+/// Answers one request, now or later. Copies share one state: the first answer
+/// is sent and later ones are ignored. An answer to a notification, or to a
+/// connection that has closed since, is dropped silently.
+class Responder
+{
+public:
+    void result(const QJsonValue& value);
+    void error(int code, const QString& message, QJsonObject data = {});
+    void error(const jsonrpc::CommandError& failure);
+    bool answered() const;
+
+private:
+    friend class AutomationServer;
+    struct State;
+
+    explicit Responder(std::shared_ptr<State> state);
+    /// Marks the request answered. True when the caller has a reply to send.
+    bool claim();
+
+    std::shared_ptr<State> m_state;
+};
+
+struct CommandSpec
+{
+    QString name;
+    QString description;
+    QJsonObject paramsSchema;
+    QJsonObject resultSchema;
+};
+
+using Handler = std::function<void(const QJsonObject& params, Responder respond)>;
+
+/// The automation endpoint: newline-delimited JSON-RPC 2.0 over a local socket
+/// only this user can open, dispatched to registered commands on the thread the
+/// server lives in.
+class AutomationServer : public QObject
+{
+    Q_OBJECT
+
+public:
+    /// A connection sending a longer line is closed.
+    static constexpr qint64 kMaxLineBytes = 16LL * 1024 * 1024;
+
+    explicit AutomationServer(QObject* parent = nullptr);
+    /// Closes everything without emitting clientCountChanged.
+    ~AutomationServer() override;
+
+    /// Removes a stale socket of that name first. False, with a logged warning,
+    /// when the name cannot be listened on or the server already listens.
+    bool listen(const QString& serverName);
+    /// Stops listening and closes every connection.
+    void close();
+    bool isListening() const;
+    QString fullServerName() const;
+
+    /// Replaces an earlier registration of the same name.
+    void registerCommand(CommandSpec spec, Handler handler);
+    /// One {name, description, params, result} per command, sorted by name.
+    QJsonArray catalog() const;
+
+    /// While check() returns a reason, every command not exempt is answered
+    /// kBusy with that reason in data.reason.
+    void setBusyCheck(std::function<std::optional<QString>()> check);
+    void setBusyExempt(QStringList names);
+
+    int clientCount() const;
+    /// Closes every connection and keeps listening. Answers already given are
+    /// still delivered.
+    void disconnectClients();
+
+signals:
+    void clientCountChanged(int count);
+    /// Emitted for every well-formed request, before it is dispatched.
+    void commandReceived(const QString& method, const QJsonObject& params);
+
+private:
+    struct Connection
+    {
+        QLocalSocket* socket;
+        QByteArray buffer;
+    };
+    struct Command
+    {
+        CommandSpec spec;
+        Handler handler;
+    };
+
+    void acceptConnections();
+    void readFrom(QLocalSocket* socket);
+    void handleLine(QLocalSocket* socket, const QByteArray& line);
+    void dispatch(const jsonrpc::Request& request, Responder respond);
+    /// Null once the connection is gone.
+    Connection* findConnection(const QLocalSocket* socket);
+    void dropConnection(QLocalSocket* socket);
+
+    QLocalServer* m_server;
+    std::vector<Connection> m_connections;
+    QMap<QString, Command> m_commands;
+    std::function<std::optional<QString>()> m_busyCheck;
+    QStringList m_busyExempt;
+};
+
+} // namespace slideio::viewer::app

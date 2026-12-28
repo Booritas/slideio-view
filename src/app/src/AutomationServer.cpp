@@ -1,0 +1,280 @@
+#include "slideio/viewer/app/AutomationServer.h"
+
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QPointer>
+#include <QtLogging>
+
+#include <algorithm>
+#include <exception>
+#include <utility>
+#include <variant>
+
+namespace slideio::viewer::app
+{
+
+namespace
+{
+
+/// Closes a socket the server no longer tracks and deletes it once it has
+/// closed. Not at once: an answer still being written is delivered first.
+void closeAndDelete(QLocalSocket* socket)
+{
+    QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+    socket->disconnectFromServer();
+    if (socket->state() == QLocalSocket::UnconnectedState) {
+        socket->deleteLater();
+    }
+}
+
+} // namespace
+
+struct Responder::State
+{
+    QPointer<QLocalSocket> socket;
+    QJsonValue id;
+    bool notification = false;
+    bool answered = false;
+
+    void send(const QByteArray& message)
+    {
+        socket->write(message);
+        socket->flush();
+    }
+};
+
+Responder::Responder(std::shared_ptr<State> state)
+    : m_state(std::move(state))
+{
+}
+
+bool Responder::claim()
+{
+    if (m_state->answered) {
+        return false;
+    }
+    m_state->answered = true;
+    return !m_state->notification && m_state->socket && m_state->socket->state() == QLocalSocket::ConnectedState;
+}
+
+void Responder::result(const QJsonValue& value)
+{
+    if (claim()) {
+        m_state->send(jsonrpc::resultMessage(m_state->id, value));
+    }
+}
+
+void Responder::error(int code, const QString& message, QJsonObject data)
+{
+    if (claim()) {
+        m_state->send(jsonrpc::errorMessage(m_state->id, code, message, std::move(data)));
+    }
+}
+
+void Responder::error(const jsonrpc::CommandError& failure)
+{
+    error(failure.code, failure.message, failure.data);
+}
+
+bool Responder::answered() const
+{
+    return m_state->answered;
+}
+
+AutomationServer::AutomationServer(QObject* parent)
+    : QObject(parent)
+    , m_server(new QLocalServer(this))
+{
+    connect(m_server, &QLocalServer::newConnection, this, &AutomationServer::acceptConnections);
+}
+
+AutomationServer::~AutomationServer()
+{
+    // A receiver must not be told about a server that is half destroyed.
+    blockSignals(true);
+    close();
+}
+
+bool AutomationServer::listen(const QString& serverName)
+{
+    if (isListening()) {
+        // Checked before removeServer(), which would take our own socket away.
+        qWarning("Automation: already listening on %s", qUtf8Printable(fullServerName()));
+        return false;
+    }
+    QLocalServer::removeServer(serverName);
+    m_server->setSocketOptions(QLocalServer::UserAccessOption);
+    if (!m_server->listen(serverName)) {
+        qWarning("Automation: cannot listen on %s: %s", qUtf8Printable(serverName),
+                 qUtf8Printable(m_server->errorString()));
+        return false;
+    }
+    return true;
+}
+
+void AutomationServer::close()
+{
+    m_server->close();
+    disconnectClients();
+}
+
+bool AutomationServer::isListening() const
+{
+    return m_server->isListening();
+}
+
+QString AutomationServer::fullServerName() const
+{
+    return m_server->fullServerName();
+}
+
+void AutomationServer::registerCommand(CommandSpec spec, Handler handler)
+{
+    const QString name = spec.name;
+    m_commands.insert(name, Command{std::move(spec), std::move(handler)});
+}
+
+QJsonArray AutomationServer::catalog() const
+{
+    QJsonArray commands;
+    for (const Command& command : m_commands) { // QMap iterates in key order
+        commands.append(QJsonObject{{QStringLiteral("name"), command.spec.name},
+                                    {QStringLiteral("description"), command.spec.description},
+                                    {QStringLiteral("params"), command.spec.paramsSchema},
+                                    {QStringLiteral("result"), command.spec.resultSchema}});
+    }
+    return commands;
+}
+
+void AutomationServer::setBusyCheck(std::function<std::optional<QString>()> check)
+{
+    m_busyCheck = std::move(check);
+}
+
+void AutomationServer::setBusyExempt(QStringList names)
+{
+    m_busyExempt = std::move(names);
+}
+
+int AutomationServer::clientCount() const
+{
+    return static_cast<int>(m_connections.size());
+}
+
+void AutomationServer::disconnectClients()
+{
+    if (m_connections.empty()) {
+        return;
+    }
+    const std::vector<Connection> dropped = std::exchange(m_connections, {});
+    for (const Connection& connection : dropped) {
+        connection.socket->disconnect(this);
+        closeAndDelete(connection.socket);
+    }
+    emit clientCountChanged(clientCount());
+}
+
+void AutomationServer::acceptConnections()
+{
+    while (QLocalSocket* socket = m_server->nextPendingConnection()) {
+        m_connections.push_back(Connection{socket, {}});
+        connect(socket, &QLocalSocket::readyRead, this, [this, socket] { readFrom(socket); });
+        connect(socket, &QLocalSocket::disconnected, this, [this, socket] { dropConnection(socket); });
+        emit clientCountChanged(clientCount());
+    }
+}
+
+void AutomationServer::readFrom(QLocalSocket* socket)
+{
+    if (Connection* connection = findConnection(socket)) {
+        connection->buffer += socket->readAll();
+    }
+    // Looked up again for every line: a handler may close connections or run a
+    // nested event loop that accepts or reads others.
+    while (Connection* connection = findConnection(socket)) {
+        const qsizetype end = connection->buffer.indexOf('\n');
+        const qsizetype length = end < 0 ? connection->buffer.size() : end;
+        if (length > kMaxLineBytes) {
+            qWarning("Automation: a client sent a line over %lld bytes; closing its connection",
+                     static_cast<long long>(kMaxLineBytes));
+            dropConnection(socket);
+            return;
+        }
+        if (end < 0) {
+            return;
+        }
+        QByteArray line = connection->buffer.first(end);
+        connection->buffer.remove(0, end + 1);
+        if (line.endsWith('\r')) {
+            line.chop(1);
+        }
+        if (!line.isEmpty()) {
+            handleLine(socket, line);
+        }
+    }
+}
+
+void AutomationServer::handleLine(QLocalSocket* socket, const QByteArray& line)
+{
+    auto state = std::make_shared<Responder::State>();
+    state->socket = socket;
+    Responder respond(state);
+
+    const std::variant<jsonrpc::Request, jsonrpc::ParseFailure> parsed = jsonrpc::parseRequestLine(line);
+    if (const auto* failure = std::get_if<jsonrpc::ParseFailure>(&parsed)) {
+        state->id = failure->id;
+        respond.error(failure->code, failure->message);
+        return;
+    }
+    const auto& request = std::get<jsonrpc::Request>(parsed);
+    state->id = request.id;
+    state->notification = request.isNotification();
+    dispatch(request, respond);
+}
+
+void AutomationServer::dispatch(const jsonrpc::Request& request, Responder respond)
+{
+    emit commandReceived(request.method, request.params);
+
+    const auto found = m_commands.constFind(request.method);
+    if (found == m_commands.constEnd()) {
+        respond.error(jsonrpc::kMethodNotFound, QStringLiteral("Unknown method"),
+                      {{QStringLiteral("detail"), request.method}});
+        return;
+    }
+    // A copy: the handler may register commands, its own name included.
+    const Handler handler = found->handler;
+
+    if (m_busyCheck && !m_busyExempt.contains(request.method)) {
+        if (const std::optional<QString> reason = m_busyCheck()) {
+            respond.error(jsonrpc::kBusy, QStringLiteral("The viewer is busy"), {{QStringLiteral("reason"), *reason}});
+            return;
+        }
+    }
+    try {
+        handler(request.params, respond);
+    } catch (const std::exception& failure) {
+        respond.error(jsonrpc::kFailed, QString::fromUtf8(failure.what()));
+    }
+}
+
+AutomationServer::Connection* AutomationServer::findConnection(const QLocalSocket* socket)
+{
+    const auto found = std::find_if(m_connections.begin(), m_connections.end(),
+                                    [socket](const Connection& connection) { return connection.socket == socket; });
+    return found == m_connections.end() ? nullptr : &*found;
+}
+
+void AutomationServer::dropConnection(QLocalSocket* socket)
+{
+    const Connection* connection = findConnection(socket);
+    if (!connection) {
+        return;
+    }
+    m_connections.erase(m_connections.begin() + (connection - m_connections.data()));
+    socket->disconnect(this);
+    closeAndDelete(socket);
+    emit clientCountChanged(clientCount());
+}
+
+} // namespace slideio::viewer::app
