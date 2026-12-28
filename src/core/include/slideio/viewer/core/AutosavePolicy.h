@@ -14,8 +14,8 @@ inline constexpr std::chrono::milliseconds kAutosaveBackstop{30000};
 
 /// True when a dirty document should be written now.
 ///
-/// Pure so it can be tested: no test suite creates a QCoreApplication, so a
-/// QTimer never fires in a test. The timer calls this; the decision lives here.
+/// Pure so it can be tested without an event loop, which a QTimer needs in order
+/// to fire. The timer calls this; the decision lives here.
 ///
 /// `lastSave` must be a real instant, not a default-constructed time_point: a
 /// caller that leaves it at the epoch makes `now - lastSave` enormous, so the
