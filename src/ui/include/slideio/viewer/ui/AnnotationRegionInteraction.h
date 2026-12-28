@@ -1,0 +1,96 @@
+#pragma once
+
+#include "slideio/viewer/core/Annotation.h"
+#include "slideio/viewer/ui/AnnotationInteraction.h"
+
+#include <QPoint>
+#include <QRect>
+#include <QSize>
+#include <QString>
+#include <Qt>
+
+/// The decisions behind the Brush and Wand tools, pure for the same reason as
+/// AnnotationInteraction: no test binary creates a QApplication.
+namespace slideio::viewer::ui
+{
+
+/// Brush diameter and wand window are in screen pixels, so a tool covers the
+/// same patch of the screen at 1x and at 40x.
+constexpr int kDefaultBrushDiameterPx = 40;
+constexpr int kBrushDiameterMinPx = 4;
+constexpr int kBrushDiameterMaxPx = 400;
+
+/// Largest difference from the seed colour, per channel, the wand accepts.
+constexpr int kDefaultWandTolerance = 25;
+constexpr int kWandToleranceMin = 1;
+constexpr int kWandToleranceMax = 120;
+
+/// Side of the square of displayed pixels one wand sample floods.
+constexpr int kWandWindowPx = 256;
+
+/// How far the cursor travels before a wand drag samples again.
+constexpr double kWandResampleScreenPx = 8.0;
+
+/// Simplification tolerance for a new brushed shape, at commit.
+constexpr double kSimplifyScreenPx = 0.5;
+
+/// Simplification tolerance for one wand stamp: above half a pixel, so the
+/// pixel-edge staircase of a flood fill collapses.
+constexpr double kWandStampSimplifyPx = 0.75;
+
+/// What a brush or wand stroke does, decided once at the press.
+enum class StrokeTarget
+{
+    NewShape,
+    EditSelected,
+    Refused,
+};
+
+struct StrokeTargetDecision
+{
+    StrokeTarget target = StrokeTarget::NewShape;
+    /// Why the press was refused; empty otherwise.
+    QString refusal;
+};
+
+[[nodiscard]] bool isRegionTool(AnnotationTool tool);
+
+/// Alt for QuPath parity, and Ctrl because default GNOME and KDE take
+/// Alt+left-drag for moving windows, so it never reaches the viewport.
+[[nodiscard]] bool isSubtractModifier(Qt::KeyboardModifiers mods);
+
+/// Only the selected closed polygon is ever edited, and only by a press inside
+/// it (or on its outline -- `pressInsideSelected` includes the hit tolerance) or
+/// with Shift. Starting inside an unselected shape makes a new one, so the brush
+/// never edits whatever happens to lie under a stroke's first pixel.
+///
+/// A self-intersecting polygon is refused up front: the region arithmetic
+/// resolves a bow-tie into separate pieces, so every stroke on it that does not
+/// bridge them would be refused at the end as a split.
+///
+/// `selected` may be null. `selectedLayerRefusal` is empty when the selected
+/// shape's layer accepts edits.
+[[nodiscard]] StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool pressInsideSelected,
+                                                      const QString& selectedLayerRefusal,
+                                                      Qt::KeyboardModifiers mods);
+
+/// Brush radius in slide units. 0 for a non-positive scale rather than
+/// dividing by it.
+[[nodiscard]] double brushRadiusSlide(int diameterPx, double viewportScale);
+
+/// The `windowPx` square centred on `cursor`, shifted to stay inside the
+/// viewport, and shrunk only when the viewport itself is smaller.
+[[nodiscard]] QRect wandWindow(QPoint cursor, QSize viewportSize, int windowPx = kWandWindowPx);
+
+/// The diameter after `wheelSteps` notches: a fifth larger or smaller each, so
+/// the step feels the same at 4 px and at 400 px, and never less than 1 px.
+[[nodiscard]] int steppedBrushDiameter(int current, int wheelSteps);
+
+/// The tolerance after `wheelSteps` notches of 5 each.
+[[nodiscard]] int steppedWandTolerance(int current, int wheelSteps);
+
+/// Ctrl+wheel sizes a region tool instead of zooming. Not `[` and `]`, which a
+/// German keyboard layout cannot reach.
+[[nodiscard]] bool wheelAdjustsRegionTool(AnnotationTool tool, Qt::KeyboardModifiers mods);
+
+} // namespace slideio::viewer::ui

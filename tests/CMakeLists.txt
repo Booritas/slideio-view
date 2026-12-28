@@ -120,6 +120,7 @@ add_executable(slideio-viewer-ui-tests
     ui/AnnotationImportSummaryTest.cpp
     ui/AnnotationInteractionTest.cpp
     ui/AnnotationListPolicyTest.cpp
+    ui/AnnotationRegionInteractionTest.cpp
     ui/AnnotationPropertiesEditTest.cpp
     ui/AnnotationShapeNameTest.cpp
     ui/AnnotationSettingsTest.cpp
