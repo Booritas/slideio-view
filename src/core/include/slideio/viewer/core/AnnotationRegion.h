@@ -24,8 +24,10 @@ struct RegionEdit
 /// not depend on the gesture's speed or the zoom.
 constexpr int kCapsuleArcVertices = 16;
 
-/// Region arithmetic runs on a grid of this many decimals of a level-0 pixel.
-constexpr int kRegionPrecisionDecimals = 3;
+/// Region arithmetic runs on an integer grid of this many decimals of a level-0
+/// pixel. It is this fine so that rounding cannot visibly matter: on a coarser
+/// grid a vertex landing within one step of an edge made a result cross itself.
+constexpr int kRegionPrecisionDecimals = 6;
 
 /// `base` with `stamp` added. Both are read with the even-odd fill rule, the
 /// one the painter and hitTest use, so a self-intersecting base resolves to
