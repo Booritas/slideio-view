@@ -20,6 +20,7 @@
 #include "slideio/viewer/core/AnnotationDecoration.h"
 #include "slideio/viewer/core/AnnotationGeometry.h"
 #include "slideio/viewer/core/AnnotationRegion.h"
+#include "slideio/viewer/core/AnnotationWand.h"
 #include "slideio/viewer/core/BoxResize.h"
 #include "slideio/viewer/core/BuiltLevels.h"
 #include "slideio/viewer/core/BuiltLevelCache.h"
@@ -1858,9 +1859,24 @@ struct ViewportWidget::Impl
         bool applied = false;
         bool refusalReported = false;
         bool edgeReported = false;
+        /// The button is up, but the wand's last request is not yet served:
+        /// serveWandRequest() commits.
         bool releasePending = false;
+        /// The window last requested, painted so the reach limit is visible.
+        QRect wandWindow;
     };
     RegionStroke regionStroke;
+
+    /// A wand sample waiting for the next frame, in screen pixels. The pixels
+    /// can only be read inside paintGL, where the composed frame is bound. At
+    /// most one waits; a newer one replaces it.
+    struct WandRequest
+    {
+        QRect window;
+        QPoint seed;
+    };
+    std::optional<WandRequest> wandRequest;
+    QPoint lastWandSample;
 
     /// Where the pointer last was, kept under every tool so that choosing the
     /// Brush by its key shows the circle before the mouse moves.
@@ -3743,8 +3759,70 @@ void ViewportWidget::beginRegionStroke(QMouseEvent* event, StrokeTarget target)
     if (m_impl->activeTool == AnnotationTool::Brush) {
         const core::PointF press = m_impl->regionStroke.lastSample;
         addRegionStamp(core::capsule(press, press, m_impl->regionStroke.radiusSlide));
+    } else {
+        requestWandSample(event->pos());
     }
     update();
+}
+
+void ViewportWidget::requestWandSample(QPoint cursor)
+{
+    const QRect window = wandWindow(cursor, size());
+    m_impl->wandRequest = Impl::WandRequest{window, cursor};
+    m_impl->lastWandSample = cursor;
+    m_impl->regionStroke.wandWindow = window;
+    update();
+}
+
+void ViewportWidget::serveWandRequest()
+{
+    const Impl::WandRequest request = *std::exchange(m_impl->wandRequest, std::nullopt);
+
+    // The framebuffer size as paintGL computes it for glViewport, because that
+    // is what decides where the top row of the picture is.
+    const double dpr = devicePixelRatioF();
+    const QSize framebuffer(static_cast<int>(width() * dpr), static_cast<int>(height() * dpr));
+    const QRect device = wandDeviceRect(request.window.intersected(rect()), dpr, framebuffer);
+
+    // Empty when the widget shrank between the request and this frame.
+    if (!device.isEmpty()) {
+        std::vector<std::uint8_t> rgba(static_cast<std::size_t>(device.width()) * device.height() * 4);
+        m_impl->gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        // OpenGL counts rows from the bottom.
+        m_impl->gl->glReadPixels(device.x(), framebuffer.height() - device.y() - device.height(), device.width(),
+                                 device.height(), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        m_impl->gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+
+        const std::vector<std::uint8_t> rgb = wandPixels(rgba, device.size());
+        const QPoint seed = wandSeedInWindow(request.seed, device, dpr);
+        const core::WandResult found = core::wandRegion({device.width(), device.height(), rgb.data()}, seed.x(),
+                                                        seed.y(), m_impl->wandTolerance);
+        // Ahead of the stamp: if the stamp is refused, that is the message that
+        // has to stay in the status bar.
+        if (found.touchedEdge && !m_impl->regionStroke.edgeReported) {
+            m_impl->regionStroke.edgeReported = true;
+            emit annotationEditBlocked(
+                tr("The selection reached the edge of the wand's reach; zoom out to select a larger area."));
+        }
+        if (found.ring.has_value()) {
+            core::PolygonGeometry stamp = *found.ring;
+            for (core::PointF& vertex : stamp.vertices) {
+                const QPointF screen = wandPixelToScreen(vertex, device, dpr);
+                double slideX = 0.0;
+                double slideY = 0.0;
+                m_impl->controller->screenToSlide(screen.x(), screen.y(), slideX, slideY);
+                vertex = core::PointF{slideX, slideY};
+            }
+            // The fill's outline is a staircase along pixel edges; united as
+            // it is, every stamp would add hundreds of one-pixel steps.
+            const double scale = m_impl->controller->viewport().scale();
+            addRegionStamp(core::simplifiedRing(stamp, screenToleranceToSlide(kWandStampSimplifyPx, scale)));
+        }
+    }
+
+    if (m_impl->regionStroke.releasePending) {
+        commitRegionStroke();
+    }
 }
 
 void ViewportWidget::addRegionStamp(const core::PolygonGeometry& stamp)
@@ -3771,6 +3849,9 @@ void ViewportWidget::addRegionStamp(const core::PolygonGeometry& stamp)
 
 void ViewportWidget::commitRegionStroke()
 {
+    // Whatever ends the stroke ends its unserved sample too, or it would stamp
+    // into the next stroke, or the next slide.
+    m_impl->wandRequest.reset();
     if (!m_impl->regionStroke.active) {
         return;
     }
@@ -3827,6 +3908,7 @@ void ViewportWidget::commitRegionStroke()
 
 void ViewportWidget::cancelRegionStroke()
 {
+    m_impl->wandRequest.reset();
     if (!m_impl->regionStroke.active) {
         return;
     }
@@ -4173,8 +4255,11 @@ bool ViewportWidget::isDragInFlight() const
     // drags that cache state an undo could invalidate -- movingId and the
     // pending shape. A pan caches neither, so swallowing Ctrl+Z during one
     // would be a silent no-op for no benefit.
+    //
+    // The stroke itself rather than its drag owner: a wand stroke outlives its
+    // release until the frame that serves the last sample.
     return m_impl->dragOwner == DragOwner::Tool || m_impl->dragOwner == DragOwner::MoveAnnotation
-           || m_impl->dragOwner == DragOwner::RegionStroke;
+           || m_impl->regionStroke.active;
 }
 
 bool ViewportWidget::hasLiveTrace() const
@@ -4913,6 +4998,15 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         painter.setBrush(Qt::NoBrush);
     }
 
+    // How far the wand can reach from here.
+    if (m_impl->regionStroke.active && !m_impl->regionStroke.wandWindow.isEmpty()) {
+        painter.setPen(QPen(kPreviewColor, 1.0, Qt::DotLine));
+        painter.setBrush(Qt::NoBrush);
+        // Inset by half a pixel, so a window clamped to the viewport's border
+        // keeps all four sides on screen.
+        painter.drawRect(QRectF(m_impl->regionStroke.wandWindow).adjusted(0.5, 0.5, -0.5, -0.5));
+    }
+
     if (m_impl->brushCursorVisible) {
         paintBrushCursor(painter);
     }
@@ -5012,6 +5106,7 @@ void ViewportWidget::resetAnnotationState()
     m_impl->boxResizeOriginal.reset();
     // And again: a stroke holds a whole annotation, or a painted region, from
     // the slide being left. releaseSlide() has already committed it.
+    m_impl->wandRequest.reset();
     m_impl->regionStroke = {};
     // The annotation this held belongs to the slide being left. Kept, it would
     // be restored onto a different slide by an Escape or an undo step.
@@ -5490,6 +5585,12 @@ void ViewportWidget::paintGL()
     }
 
     if (visibleKeys.empty()) {
+        // No picture to sample, and this frame ends here: a wand stroke waiting
+        // for it would never end.
+        m_impl->wandRequest.reset();
+        if (m_impl->regionStroke.releasePending) {
+            commitRegionStroke();
+        }
         return;
     }
 
@@ -5872,6 +5973,12 @@ void ViewportWidget::paintGL()
         m_impl->captureSnapshotTexture(this, viewport);
     }
 
+    // Here, between the tiles and the overlay: the wand has to see the tissue
+    // as displayed, and not the annotations drawn over it.
+    if (m_impl->wandRequest.has_value() && m_impl->regionStroke.active) {
+        serveWandRequest();
+    }
+
     // Painted last, after the snapshot capture, so annotations stay out of the
     // zoom-snapshot texture and do not smear with the blurry backdrop. The
     // processing results go first in the same pass: over the tiles, under the
@@ -5893,6 +6000,13 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
     if (m_impl->dragOwner != DragOwner::None) {
         QOpenGLWidget::mousePressEvent(event);
         return;
+    }
+    // A wand click whose frame has not come yet. Painted now, because starting
+    // another stroke would replace it and what this press lands on may depend
+    // on it; the commit is for a widget that cannot paint.
+    if (m_impl->regionStroke.active) {
+        repaint();
+        commitRegionStroke();
     }
 
     std::string pressHitId;
@@ -6285,7 +6399,16 @@ void ViewportWidget::mouseReleaseEvent(QMouseEvent* event)
     // Returns before the selection click below: a dab is a click by distance,
     // and would re-select whatever lay under the disc it has just made.
     if (m_impl->dragOwner == DragOwner::RegionStroke) {
-        commitRegionStroke();
+        if (m_impl->activeTool == AnnotationTool::Wand && m_impl->wandRequest.has_value()) {
+            // A quick click is released before its frame is painted, and
+            // committing now would commit nothing. serveWandRequest() does it.
+            m_impl->regionStroke.releasePending = true;
+            m_impl->dragOwner = DragOwner::None;
+            m_impl->dragButton = Qt::NoButton;
+            updateCursor();
+        } else {
+            commitRegionStroke();
+        }
         event->accept();
         update();
         return;
@@ -6410,6 +6533,9 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event)
             // Moved on even when the stamp was refused, so erasing along an
             // edge resumes where the cursor is.
             m_impl->regionStroke.lastSample = cursor;
+        } else if (m_impl->activeTool == AnnotationTool::Wand
+                   && (event->pos() - m_impl->lastWandSample).manhattanLength() >= kWandResampleScreenPx) {
+            requestWandSample(event->pos());
         }
         event->accept();
     }
@@ -6758,7 +6884,7 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
     // Ignored during a stroke, as Undo is: the selected shape may be the one
     // being brushed, and its delete would record the half-made edit as the
     // state to come back to.
-    if (event->key() == Qt::Key_Delete && m_impl->dragOwner == DragOwner::RegionStroke) {
+    if (event->key() == Qt::Key_Delete && m_impl->regionStroke.active) {
         event->accept();
         return;
     }

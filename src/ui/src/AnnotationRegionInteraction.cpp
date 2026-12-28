@@ -103,6 +103,50 @@ QRect wandWindow(QPoint cursor, QSize viewportSize, int windowPx)
     return QRect(x, y, width, height);
 }
 
+QRect wandDeviceRect(const QRect& window, double devicePixelRatio, QSize framebuffer)
+{
+    // Edges rather than a corner and a size: rounding those separately can move
+    // the far edge by a pixel.
+    const auto edge = [devicePixelRatio](int logical, int limit) {
+        return std::clamp(static_cast<int>(std::lround(logical * devicePixelRatio)), 0, std::max(0, limit));
+    };
+    const int left = edge(window.x(), framebuffer.width());
+    const int top = edge(window.y(), framebuffer.height());
+    const int right = edge(window.x() + window.width(), framebuffer.width());
+    const int bottom = edge(window.y() + window.height(), framebuffer.height());
+    return QRect(left, top, right - left, bottom - top);
+}
+
+QPoint wandSeedInWindow(QPoint seed, const QRect& deviceRect, double devicePixelRatio)
+{
+    const int x = static_cast<int>(std::lround(seed.x() * devicePixelRatio)) - deviceRect.x();
+    const int y = static_cast<int>(std::lround(seed.y() * devicePixelRatio)) - deviceRect.y();
+    return QPoint(std::clamp(x, 0, std::max(0, deviceRect.width() - 1)),
+                  std::clamp(y, 0, std::max(0, deviceRect.height() - 1)));
+}
+
+QPointF wandPixelToScreen(core::PointF pixel, const QRect& deviceRect, double devicePixelRatio)
+{
+    return QPointF((deviceRect.x() + pixel.x) / devicePixelRatio, (deviceRect.y() + pixel.y) / devicePixelRatio);
+}
+
+std::vector<std::uint8_t> wandPixels(const std::vector<std::uint8_t>& rgbaBottomUp, QSize size)
+{
+    const std::size_t width = static_cast<std::size_t>(std::max(0, size.width()));
+    const std::size_t height = static_cast<std::size_t>(std::max(0, size.height()));
+    std::vector<std::uint8_t> rgb;
+    rgb.reserve(width * height * 3);
+    for (std::size_t row = height; row-- > 0;) {
+        for (std::size_t x = 0; x < width; ++x) {
+            const std::size_t from = (row * width + x) * 4;
+            rgb.push_back(rgbaBottomUp[from]);
+            rgb.push_back(rgbaBottomUp[from + 1]);
+            rgb.push_back(rgbaBottomUp[from + 2]);
+        }
+    }
+    return rgb;
+}
+
 int steppedBrushDiameter(int current, int wheelSteps)
 {
     int diameter = std::clamp(current, kBrushDiameterMinPx, kBrushDiameterMaxPx);
