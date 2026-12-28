@@ -130,6 +130,14 @@ public:
     /// False when `id` is unknown.
     bool setGeometry(const std::string& id, core::AnnotationGeometry geometry);
 
+    /// Says that a gesture which reshaped `id` is over: emits
+    /// annotationEditCompleted, and changes nothing. Ignored for an unknown id.
+    ///
+    /// The model cannot tell by itself. A drag writes its shape through
+    /// setGeometry() on every mouse move, and the last of those looks like all
+    /// the others.
+    void noteEditCompleted(const std::string& id);
+
     /// Puts `annotation` back under the id it already carries, metadata and
     /// all, leaving its position in the vector unchanged. False when that id is
     /// not in the model, in which case nothing is stored and nothing emitted.
@@ -209,6 +217,11 @@ signals:
     /// persistence service marks the slide dirty. Only the list panel is
     /// entitled to ignore this one, and that is the entire point of it.
     void annotationGeometryChanged(const std::string& id);
+    /// The outline of `id` may differ from what it was before the gesture, undo
+    /// or redo that has just ended. For work too slow to repeat on every
+    /// annotationGeometryChanged: the properties panel tests the outline for
+    /// self-intersection again on this one, at O(n^2) in its vertices.
+    void annotationEditCompleted(const std::string& id);
     void selectionChanged(const std::string& id);
     void cleared();
     /// The whole contents changed at once. Listeners must rebuild rather than

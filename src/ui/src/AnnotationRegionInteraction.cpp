@@ -53,12 +53,11 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
     const bool aimed = pressInsideSelected || mods.testFlag(Qt::ShiftModifier);
     const bool subtract = isSubtractModifier(mods);
 
-    if (candidate && core::isSelfIntersecting(core::outline(selected->geometry()))) {
-        if (aimed || subtract) {
-            return refused(QCoreApplication::translate(
-                kContext, "This shape crosses itself; the brush can only edit a shape that is one piece."));
-        }
-        return {};
+    // The crossing test last: it is O(n^2) in the vertices, and a plain press
+    // outside the shape makes a new one whatever the answer.
+    if (candidate && (aimed || subtract) && core::isSelfIntersecting(core::outline(selected->geometry()))) {
+        return refused(QCoreApplication::translate(
+            kContext, "This shape crosses itself; the brush can only edit a shape that is one piece."));
     }
 
     if (candidate && aimed) {
@@ -76,10 +75,13 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
     return {};
 }
 
-QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract)
+QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract, StrokeTarget target)
 {
     switch (refusal) {
     case core::RegionRefusal::WouldSplit:
+        if (target == StrokeTarget::NewShape) {
+            return QCoreApplication::translate(kContext, "That stroke would leave the shape in two pieces.");
+        }
         return subtract ? QCoreApplication::translate(
                               kContext, "Erasing there would split the shape into two; a shape is one piece.")
                         : QCoreApplication::translate(

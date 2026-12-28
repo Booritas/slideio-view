@@ -2918,8 +2918,9 @@ void ViewportWidget::releaseSlide()
     // The viewport's own open editor is such an edit.
     commitTextEditing();
     // A stroke still under the button is another: it is kept, as typed words
-    // are, and only the flush below can save it.
-    commitRegionStroke();
+    // are, and only the flush below can save it. Nothing of the slide is torn
+    // down yet, so a wand click still waiting for its frame can have it.
+    finishRegionStroke();
     emit aboutToCloseSlide();
 
     // Before everything else, and specifically before resetAnnotationState() below:
@@ -3706,6 +3707,8 @@ bool ViewportWidget::commitDrawDrag()
 void ViewportWidget::pushGeometryCommand(const std::string& id, const core::Annotation& before,
                                          const QString& description)
 {
+    // Ahead of the guard: the gesture is over whether or not it can be undone.
+    m_impl->annotations->noteEditCompleted(id);
     if (m_impl->undoStack == nullptr || id.empty()) {
         return;
     }
@@ -3858,7 +3861,7 @@ void ViewportWidget::addRegionStamp(const core::PolygonGeometry& stamp)
             stroke.applied = true;
             m_impl->annotations->setGeometry(stroke.editedId, stroke.working);
         }
-    } else if (const QString reason = regionRefusalMessage(edit.refusal, stroke.subtract);
+    } else if (const QString reason = regionRefusalMessage(edit.refusal, stroke.subtract, stroke.target);
                !reason.isEmpty() && !stroke.refusalReported) {
         stroke.refusalReported = true;
         emit annotationEditBlocked(reason);
@@ -3897,6 +3900,7 @@ void ViewportWidget::commitRegionStroke()
             // Back to the shape it started from: the original goes back whole,
             // so modifiedAt does not claim an edit.
             m_impl->annotations->restore(*stroke.original);
+            m_impl->annotations->noteEditCompleted(stroke.editedId);
             return;
         }
         pushGeometryCommand(stroke.editedId, *stroke.original,
@@ -3925,6 +3929,22 @@ void ViewportWidget::commitRegionStroke()
     m_impl->annotations->setSelected(id);
 }
 
+void ViewportWidget::finishRegionStroke()
+{
+    // Not while the button is down: that stroke commits what it has, and its
+    // waiting sample is one of many.
+    if (m_impl->regionStroke.releasePending && m_impl->wandRequest.has_value()) {
+        // For its side effect: it always runs paintGL, which serves the request
+        // and commits, where repaint() may be put off to the next refresh.
+        // Reading the last frame instead would not do: the annotations are
+        // already painted on it.
+        (void)grabFramebuffer();
+        doneCurrent();
+    }
+    // Everything else, and a widget that cannot render at all.
+    commitRegionStroke();
+}
+
 void ViewportWidget::cancelRegionStroke()
 {
     m_impl->wandRequest.reset();
@@ -3938,6 +3958,7 @@ void ViewportWidget::cancelRegionStroke()
     // gesture that changed nothing.
     if (stroke.applied) {
         m_impl->annotations->restore(*stroke.original);
+        m_impl->annotations->noteEditCompleted(stroke.editedId);
     }
     updateCursor();
     update();
@@ -4180,10 +4201,20 @@ void ViewportWidget::setBrushDiameterPx(int diameterPx)
     update();
 }
 
+int ViewportWidget::brushDiameterPx() const
+{
+    return m_impl->brushDiameterPx;
+}
+
 void ViewportWidget::setWandTolerance(int tolerance)
 {
     m_impl->wandTolerance = std::clamp(tolerance, kWandToleranceMin, kWandToleranceMax);
     update();
+}
+
+int ViewportWidget::wandTolerance() const
+{
+    return m_impl->wandTolerance;
 }
 
 void ViewportWidget::commitTextEditing()
@@ -5041,6 +5072,18 @@ void ViewportWidget::setBrushModifiers(Qt::KeyboardModifiers modifiers)
     }
 }
 
+void ViewportWidget::paintOverlay()
+{
+    if (overlayNeedsPainting(!m_impl->annotations->annotations().empty(), m_impl->drawing,
+                             m_impl->pending.active, m_impl->anglePending,
+                             m_impl->results != nullptr && m_impl->results->attached(),
+                             m_impl->regionStroke.active, m_impl->brushCursorVisible)) {
+        QPainter painter(this);
+        paintResults(painter);
+        paintAnnotations(painter);
+    }
+}
+
 void ViewportWidget::paintBrushCursor(QPainter& painter)
 {
     // During a stroke, what the stroke does: its radius and its mode are fixed
@@ -5070,7 +5113,7 @@ void ViewportWidget::setActiveTool(AnnotationTool tool)
     commitTextEditing();
     // Nor is it one to drop a stroke. Ahead of the reassignment below, because
     // the undo step is named after the tool that made it.
-    commitRegionStroke();
+    finishRegionStroke();
     // Tool changes need not touch `drawing`, which cannot outlive a press. The
     // pending shape can, so it has to be dropped here explicitly.
     discardPendingShape();
@@ -5619,6 +5662,9 @@ void ViewportWidget::paintGL()
         if (m_impl->regionStroke.releasePending) {
             commitRegionStroke();
         }
+        // The slide is out of view, but the tools still work here and the brush
+        // has no pointer except the circle the overlay paints.
+        paintOverlay();
         return;
     }
 
@@ -6011,14 +6057,7 @@ void ViewportWidget::paintGL()
     // zoom-snapshot texture and do not smear with the blurry backdrop. The
     // processing results go first in the same pass: over the tiles, under the
     // annotations, and out of the snapshot for the same reason.
-    if (overlayNeedsPainting(!m_impl->annotations->annotations().empty(), m_impl->drawing,
-                             m_impl->pending.active, m_impl->anglePending,
-                             m_impl->results != nullptr && m_impl->results->attached(),
-                             m_impl->regionStroke.active, m_impl->brushCursorVisible)) {
-        QPainter painter(this);
-        paintResults(painter);
-        paintAnnotations(painter);
-    }
+    paintOverlay();
 }
 
 void ViewportWidget::mousePressEvent(QMouseEvent* event)
@@ -6031,15 +6070,8 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
     }
     // A wand click whose frame has not come yet. Served now, because starting
     // another stroke would replace it and what this press lands on may depend
-    // on it. grabFramebuffer() for its side effect: it always runs paintGL,
-    // where repaint() may be put off to the next refresh. Reading the last
-    // frame instead would not do: the annotations are already painted on it.
-    // The commit is for a widget that cannot render at all.
-    if (m_impl->regionStroke.active) {
-        (void)grabFramebuffer();
-        doneCurrent();
-        commitRegionStroke();
-    }
+    // on it.
+    finishRegionStroke();
 
     std::string pressHitId;
     if (m_impl->controller) {
@@ -6969,6 +7001,7 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
             // whose entire purpose was to change nothing -- and the autosave
             // that follows would write exactly that.
             m_impl->annotations->restore(*m_impl->vertexDragOriginal);
+            m_impl->annotations->noteEditCompleted(m_impl->vertexDragOriginal->id());
             m_impl->dragOwner = DragOwner::None;
             m_impl->dragButton = Qt::NoButton;
             m_impl->draggingVertex.reset();
@@ -7120,7 +7153,7 @@ void ViewportWidget::focusOutEvent(QFocusEvent* event)
     }
     // A stroke is kept for the same reason, and here Alt is no rarity: it is
     // the erase modifier, and letting go of it before the button is enough.
-    commitRegionStroke();
+    finishRegionStroke();
     // A vertex drag abandoned by focus loss has already written every
     // intermediate position into the model through the per-frame update, so
     // the edit is committed, modifiedAt is restamped and autosave will write

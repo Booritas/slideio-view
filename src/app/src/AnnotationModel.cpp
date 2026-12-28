@@ -261,6 +261,16 @@ bool AnnotationModel::setGeometry(const std::string& id, core::AnnotationGeometr
     return true;
 }
 
+void AnnotationModel::noteEditCompleted(const std::string& id)
+{
+    if (find(id) == nullptr) {
+        return;
+    }
+    // Copied for the same reason as in remove(): `id` may alias internal state.
+    const std::string targetId = id;
+    emit annotationEditCompleted(targetId);
+}
+
 bool AnnotationModel::restore(core::Annotation annotation)
 {
     // Copied before the search: `annotation` is about to be moved from, and the

@@ -78,7 +78,8 @@ public:
     [[nodiscard]] int brushDiameterPx() const;
     void setBrushDiameterPx(int diameterPx);
 
-    /// The wand's per-channel colour tolerance, clamped like the diameter.
+    /// The wand's colour tolerance, a Euclidean RGB distance, clamped like the
+    /// diameter.
     [[nodiscard]] int wandTolerance() const;
     void setWandTolerance(int tolerance);
 

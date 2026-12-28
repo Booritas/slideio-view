@@ -143,6 +143,27 @@ TEST_CASE("setGeometry updates the shape and emits annotationGeometryChanged",
     REQUIRE(found->boundingBox().width == 20.0);
 }
 
+TEST_CASE("only noteEditCompleted says a gesture is over", "[app][AnnotationModel]")
+{
+    // The properties panel repeats an O(n^2) test on this signal, so a drag's
+    // per-move setGeometry() must not emit it.
+    app::AnnotationModel model;
+    const std::string id = addRect(model, 0.0, 0.0, 10.0, 10.0);
+    std::vector<std::string> completed;
+    QObject::connect(&model, &app::AnnotationModel::annotationEditCompleted,
+                     [&completed](const std::string& seen) { completed.push_back(seen); });
+
+    REQUIRE(model.setGeometry(id, rect(0.0, 0.0, 20.0, 20.0)));
+    REQUIRE(model.setGeometry(id, rect(0.0, 0.0, 30.0, 30.0)));
+    REQUIRE(completed.empty());
+
+    model.noteEditCompleted(id);
+    REQUIRE(completed == std::vector<std::string>{id});
+
+    model.noteEditCompleted("not-a-real-id");
+    REQUIRE(completed.size() == 1);
+}
+
 TEST_CASE("restore emits annotationChanged, not the geometry-only signal",
           "[app][AnnotationModel]")
 {

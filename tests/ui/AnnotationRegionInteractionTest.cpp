@@ -66,6 +66,17 @@ TEST_CASE("a selected rectangle is never a target", "[ui][AnnotationRegionIntera
     CHECK(erase.refusal == QString(kEraseText));
 }
 
+TEST_CASE("a selected open trace is never a target", "[ui][AnnotationRegionInteraction]")
+{
+    // The same geometry type as the editable shape; only the flag differs.
+    const core::Annotation shape(
+        "a4", core::PolygonGeometry{{{0.0, 0.0}, {100.0, 0.0}, {100.0, 100.0}, {0.0, 100.0}}, false});
+    CHECK(regionStrokeTarget(&shape, true, QString(), Qt::NoModifier).target == StrokeTarget::NewShape);
+    const auto erase = regionStrokeTarget(&shape, true, QString(), Qt::AltModifier);
+    CHECK(erase.target == StrokeTarget::Refused);
+    CHECK(erase.refusal == QString(kEraseText));
+}
+
 TEST_CASE("no selection with a subtract modifier is Refused with the erase text", "[ui][AnnotationRegionInteraction]")
 {
     for (const Qt::KeyboardModifier modifier : {Qt::AltModifier, Qt::ControlModifier}) {
@@ -214,24 +225,32 @@ TEST_CASE("Ctrl+wheel adjusts only the region tools", "[ui][AnnotationRegionInte
 TEST_CASE("a refused stamp says why and a stamp that changed nothing is silent", "[ui][AnnotationRegionInteraction]")
 {
     using core::RegionRefusal;
-    CHECK(regionRefusalMessage(RegionRefusal::WouldSplit, true)
+    constexpr StrokeTarget kEdit = StrokeTarget::EditSelected;
+    CHECK(regionRefusalMessage(RegionRefusal::WouldSplit, true, kEdit)
           == "Erasing there would split the shape into two; a shape is one piece.");
-    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, true)
+    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, true, kEdit)
           == "That would make a hole; holes are not supported yet.");
-    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, false)
+    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, false, kEdit)
           == "That would make a hole; holes are not supported yet.");
-    CHECK(regionRefusalMessage(RegionRefusal::WouldEmpty, true)
+    CHECK(regionRefusalMessage(RegionRefusal::WouldEmpty, true, kEdit)
           == "Erasing everything is not allowed; delete the annotation instead.");
-    CHECK(regionRefusalMessage(RegionRefusal::NoChange, true).isEmpty());
-    CHECK(regionRefusalMessage(RegionRefusal::None, false).isEmpty());
+    CHECK(regionRefusalMessage(RegionRefusal::NoChange, true, kEdit).isEmpty());
+    CHECK(regionRefusalMessage(RegionRefusal::None, false, kEdit).isEmpty());
 }
 
 TEST_CASE("a refused addition is not described as erasing", "[ui][AnnotationRegionInteraction]")
 {
     // Shift+drag starting outside the selected shape: the first stamps are
     // disjoint from it, which the arithmetic also reports as a split.
-    CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false)
+    CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false, StrokeTarget::EditSelected)
           == "That does not touch the selected shape; a shape is one piece.");
+}
+
+TEST_CASE("a refused addition to a new shape does not mention a selected one", "[ui][AnnotationRegionInteraction]")
+{
+    // A wand drag whose next sample does not reach the first one's region.
+    CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false, StrokeTarget::NewShape)
+          == "That stroke would leave the shape in two pieces.");
 }
 
 TEST_CASE("a press refused by the selected shape's layer pans", "[ui][AnnotationRegionInteraction]")
