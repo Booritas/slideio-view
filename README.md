@@ -153,6 +153,28 @@ slideio-viewer path/to/slide.svs        # Open a slide directly
 | Ctrl+W | Close slide |
 | Drag & drop | Open dropped file |
 
+### Automation
+
+Programs you run on the same computer can control the viewer: open a slide, move
+the view, take a picture of it, switch channels and layers, and show processing
+results. The Python package in `python/` has a client for scripts and an MCP
+server for AI agents. To use it from Claude Code:
+
+```bash
+python -m pip install -e python
+claude mcp add slideio-viewer -- slideio-viewer-mcp
+```
+
+Start the viewer before the agent. While a client is connected, the status bar
+shows *Automation: 1 client*; right-click it to disconnect. To allow no clients,
+turn off *Allow local automation clients* in Preferences.
+
+Snapshots may contain patient data (PHI), and the MCP server sends them to the
+agent's model endpoint. Use it only with an endpoint approved for such data.
+
+See [python/README.md](python/README.md) for the client and the MCP server, and
+[docs/automation-protocol.md](docs/automation-protocol.md) for the protocol.
+
 ## Project Structure
 
 ```
@@ -162,6 +184,7 @@ src/
   infra/    SlideIO adapter, tile cache, tile scheduler, annotation repository
   ui/       Qt widgets, OpenGL rendering, main window
   main.cpp  Entry point
+python/     Python client and MCP server for a running viewer
 tests/
   core/     Unit tests for the domain layer
   app/      Unit tests for the application services
