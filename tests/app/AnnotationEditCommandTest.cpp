@@ -94,6 +94,28 @@ TEST_CASE("undo and redo of an edit report it completed before selecting it", "[
     REQUIRE(events == expected);
 }
 
+TEST_CASE("undoing a fill of a region's holes restores them", "[app][AnnotationEditCommand]")
+{
+    // What ViewportWidget::fillHoles() does: keep the outer ring, record both states.
+    const core::RegionGeometry holed{{{0, 0}, {10, 0}, {10, 10}, {0, 10}},
+                                     {{{1, 1}, {2, 1}, {2, 2}}, {{5, 5}, {6, 5}, {6, 6}}}};
+    app::AnnotationModel model;
+    const std::string id = model.add(holed);
+    const core::Annotation before = *model.find(id);
+    REQUIRE(model.setGeometry(id, core::PolygonGeometry{holed.outer, true}));
+    auto command = app::AnnotationEditCommand::create(model, id, before, *model.find(id), "Fill Holes");
+    REQUIRE(model.find(id)->type() == core::AnnotationType::Polygon);
+
+    command->undo();
+    REQUIRE(model.find(id)->type() == core::AnnotationType::Region);
+    const auto restored = core::ringSetOf(model.find(id)->geometry());
+    REQUIRE(restored.has_value());
+    REQUIRE(core::sameRingSet(*restored, core::RingSet{holed.outer, holed.holes}));
+
+    command->execute();
+    REQUIRE(model.find(id)->type() == core::AnnotationType::Polygon);
+}
+
 TEST_CASE("a create survives several undo/redo cycles without drifting",
           "[app][AnnotationEditCommand]")
 {
