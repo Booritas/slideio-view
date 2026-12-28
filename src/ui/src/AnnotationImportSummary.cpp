@@ -78,8 +78,8 @@ QString importSummary(const ImportSummaryInput& input)
                "%1 nested objects \xE2\x80\x94 skipped.");
     addSkipped(lines, result.unsupportedGeometry, "%1 with an unsupported geometry \xE2\x80\x94 skipped.",
                "%1 with an unsupported geometry \xE2\x80\x94 skipped.");
-    addSkipped(lines, result.invalidGeometry, "%1 with invalid coordinates \xE2\x80\x94 skipped.",
-               "%1 with invalid coordinates \xE2\x80\x94 skipped.");
+    addSkipped(lines, result.invalidGeometry, "%1 with invalid geometry \xE2\x80\x94 skipped.",
+               "%1 with invalid geometry \xE2\x80\x94 skipped.");
 
     QStringList warnings;
     const core::AnnotationImportProvenance& from = result.provenance;

@@ -820,7 +820,8 @@ struct MainWindow::Impl
         brushToolAction->setCheckable(true);
         brushToolAction->setShortcut(QKeySequence("B"));
         brushToolAction->setStatusTip(
-            "Paint a region by dragging; Alt or Ctrl erases from the selected polygon; Ctrl+wheel sets the size");
+            "Paint a region by dragging; Alt or Ctrl erases from the selected polygon or region; "
+            "Ctrl+wheel sets the size");
 
         wandToolAction = new QAction("&Wand", owner);
         wandToolAction->setCheckable(true);
@@ -1358,7 +1359,7 @@ struct MainWindow::Impl
                                  // Erasing and sizing have no control on screen.
                                  statusBarManager->showTransientMessage(
                                      tr("Paint a region by dragging; Alt or Ctrl erases from the "
-                                        "selected polygon; Ctrl+wheel sets the size"));
+                                        "selected polygon or region; Ctrl+wheel sets the size"));
                              }
                              if (tool == AnnotationTool::Wand) {
                                  statusBarManager->showTransientMessage(

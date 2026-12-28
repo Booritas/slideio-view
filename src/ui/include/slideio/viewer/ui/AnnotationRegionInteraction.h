@@ -95,9 +95,11 @@ struct StrokeTargetDecision
 
 /// What the status bar says about a stamp the region arithmetic refused. Empty
 /// for None and for NoChange, which are silent: a stamp that never touched the
-/// shape refused the user nothing. A split has three wordings: adding with
-/// Shift from outside the shape is refused as a split too, and nothing is being
-/// erased there; and a new shape has no selected one to speak of.
+/// shape refused the user nothing. A split has three wordings: an
+/// addition can be refused as a split too, and nothing is being erased there;
+/// and a new shape has no selected one to speak of. The addition's is the same
+/// for a stamp apart from the shape and for one that touches it and closes a
+/// chain of touching rings, because the arithmetic does not tell them apart.
 [[nodiscard]] QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract, StrokeTarget target);
 
 /// Brush radius in slide units. 0 for a non-positive scale rather than

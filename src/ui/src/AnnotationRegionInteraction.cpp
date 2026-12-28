@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <variant>
 
 namespace slideio::viewer::ui
 {
@@ -17,6 +18,15 @@ namespace
 constexpr double kBrushStepFactor = 1.2;
 constexpr int kWandToleranceStep = 5;
 constexpr const char* kContext = "AnnotationRegionInteraction";
+
+// Whether the rings of `shape` neither cross nor leave one another. Otherwise
+// the region arithmetic would resolve it into several pieces.
+bool isOnePiece(const core::AnnotationGeometry& shape)
+{
+    const auto* region = std::get_if<core::RegionGeometry>(&shape);
+    return !core::isSelfIntersecting(core::outline(shape))
+           && (region == nullptr || core::ringsNested(region->outer, region->holes));
+}
 
 StrokeTargetDecision refused(const QString& reason, bool pans = false)
 {
@@ -54,9 +64,9 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
     const bool aimed = pressInsideSelected || mods.testFlag(Qt::ShiftModifier);
     const bool subtract = isSubtractModifier(mods);
 
-    // The crossing test last: it is O(n^2) in the vertices, and a plain press
+    // The ring tests last: they are O(n^2) in the vertices, and a plain press
     // outside the shape makes a new one whatever the answer.
-    if (candidate && (aimed || subtract) && core::isSelfIntersecting(core::outline(selected->geometry()))) {
+    if (candidate && (aimed || subtract) && !isOnePiece(selected->geometry())) {
         return refused(QCoreApplication::translate(
             kContext, "This shape crosses itself; the brush can only edit a shape that is one piece."));
     }
@@ -71,7 +81,7 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
     // A subtract has nothing to make, so without a target it says how to get one.
     if (subtract) {
         return refused(QCoreApplication::translate(
-            kContext, "Hold Alt or Ctrl over the selected polygon to erase from it."));
+            kContext, "Hold Alt or Ctrl over the selected polygon or region to erase from it."));
     }
     return {};
 }
@@ -86,7 +96,7 @@ QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract, StrokeT
         return subtract ? QCoreApplication::translate(
                               kContext, "Erasing there would split the shape into two; a shape is one piece.")
                         : QCoreApplication::translate(
-                              kContext, "That does not touch the selected shape; a shape is one piece.");
+                              kContext, "Adding there would leave the shape in two pieces; a shape is one piece.");
     case core::RegionRefusal::WouldEmpty:
         return QCoreApplication::translate(
             kContext, "Erasing everything is not allowed; delete the annotation instead.");
