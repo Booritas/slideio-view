@@ -86,8 +86,6 @@ QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract, StrokeT
                               kContext, "Erasing there would split the shape into two; a shape is one piece.")
                         : QCoreApplication::translate(
                               kContext, "That does not touch the selected shape; a shape is one piece.");
-    case core::RegionRefusal::WouldMakeHole:
-        return QCoreApplication::translate(kContext, "That would make a hole; holes are not supported yet.");
     case core::RegionRefusal::WouldEmpty:
         return QCoreApplication::translate(
             kContext, "Erasing everything is not allowed; delete the annotation instead.");

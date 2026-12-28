@@ -8,14 +8,14 @@
 namespace slideio::viewer::core
 {
 
-/// Why a region edit produced no ring. A shape is one piece without holes, so
-/// an edit that would make it anything else is refused and the caller keeps
-/// its base.
-enum class RegionRefusal { None, WouldSplit, WouldMakeHole, WouldEmpty, NoChange };
+/// Why a region edit produced nothing. A shape is one piece, which may have
+/// holes, so an edit that would make it anything else is refused and the caller
+/// keeps its base.
+enum class RegionRefusal { None, WouldSplit, WouldEmpty, NoChange };
 
 struct RegionEdit
 {
-    std::optional<PolygonGeometry> ring;   // present iff refusal == None
+    std::optional<RingSet> rings;   // present iff refusal == None
     RegionRefusal refusal = RegionRefusal::None;
 };
 
@@ -36,13 +36,18 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// one the painter and hitTest use, so a self-intersecting base resolves to
 /// exactly the interior the user saw.
 ///
-/// The result is one closed ring, simple except for touches (below): vertices rounded to the grid, exact
-/// duplicates and spikes removed, and no other change, so the part of `base`
-/// the stamp did not touch keeps its vertices. The start vertex and winding
-/// may differ from `base`.
+/// The result is one outer ring and its holes, each simple except for touches
+/// (below): vertices rounded to the grid, exact duplicates and spikes removed,
+/// and no other change, so the part of `base` the stamp did not touch keeps its
+/// vertices. Start vertices, windings and the order of the holes may differ
+/// from `base`.
 ///
-/// An empty `base` returns `stamp` itself. NoChange means the result is `base`
-/// after rounding.
+/// Rings may share a vertex: a hole touching the outer ring or another hole
+/// comes back as a ring of its own. Two parts of the region that meet only at
+/// a point are two pieces, and so is an island inside a hole: WouldSplit.
+///
+/// A `base` with an empty outer ring returns `stamp` itself. NoChange means the
+/// result is `base` after rounding, its holes in any order.
 ///
 /// A vertex lying exactly on another edge, or within the grid's rounding of
 /// one, may survive, and core::measure() then withholds the area.
@@ -52,11 +57,11 @@ constexpr double kMaxRegionCoordinate = 1e12;
 ///
 /// Every coordinate of `base` and `stamp` must be finite and within
 /// kMaxRegionCoordinate; otherwise the edit is NoChange.
-[[nodiscard]] RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp);
+[[nodiscard]] RegionEdit regionUnion(const RingSet& base, const PolygonGeometry& stamp);
 
-/// `base` with `stamp` removed; the same rules as regionUnion. An empty `base`
-/// is NoChange.
-[[nodiscard]] RegionEdit regionDifference(const PolygonGeometry& base, const PolygonGeometry& stamp);
+/// `base` with `stamp` removed; the same rules as regionUnion. A `base`
+/// with an empty outer ring is NoChange.
+[[nodiscard]] RegionEdit regionDifference(const RingSet& base, const PolygonGeometry& stamp);
 
 /// The brush stamp: the closed stadium of `radius` around the segment from
 /// `from` to `to`, or a disc when the two are the same point. A radius of zero
@@ -71,5 +76,9 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// vertices. Vertices are removed greedily (Clipper2's SimplifyPath), so the
 /// total deviation can exceed `tolerance`.
 [[nodiscard]] PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance);
+
+/// simplifiedRing() of the outer ring and of every hole. A hole that would
+/// collapse keeps its vertices, so none disappears.
+[[nodiscard]] RingSet simplifiedRings(const RingSet& rings, double tolerance);
 
 } // namespace slideio::viewer::core

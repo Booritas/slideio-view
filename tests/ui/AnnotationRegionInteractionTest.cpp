@@ -228,10 +228,6 @@ TEST_CASE("a refused stamp says why and a stamp that changed nothing is silent",
     constexpr StrokeTarget kEdit = StrokeTarget::EditSelected;
     CHECK(regionRefusalMessage(RegionRefusal::WouldSplit, true, kEdit)
           == "Erasing there would split the shape into two; a shape is one piece.");
-    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, true, kEdit)
-          == "That would make a hole; holes are not supported yet.");
-    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, false, kEdit)
-          == "That would make a hole; holes are not supported yet.");
     CHECK(regionRefusalMessage(RegionRefusal::WouldEmpty, true, kEdit)
           == "Erasing everything is not allowed; delete the annotation instead.");
     CHECK(regionRefusalMessage(RegionRefusal::NoChange, true, kEdit).isEmpty());

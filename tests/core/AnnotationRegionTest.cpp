@@ -23,14 +23,26 @@ PolygonGeometry square()
                            true};
 }
 
+// The axis-parallel square of `side` whose lowest corner is (x, y), closed.
+PolygonGeometry square(double x, double y, double side)
+{
+    return PolygonGeometry{{PointF{x, y}, PointF{x + side, y}, PointF{x + side, y + side}, PointF{x, y + side}},
+                           true};
+}
+
+RingSet solid(const PolygonGeometry& poly)
+{
+    return RingSet{poly.vertices, {}};
+}
+
 // Absolute area of the closed ring.
-double shoelace(const PolygonGeometry& poly)
+double shoelace(const Ring& ring)
 {
     double twice = 0.0;
-    const std::size_t count = poly.vertices.size();
+    const std::size_t count = ring.size();
     for (std::size_t i = 0; i < count; ++i) {
-        const PointF& a = poly.vertices[i];
-        const PointF& b = poly.vertices[(i + 1) % count];
+        const PointF& a = ring[i];
+        const PointF& b = ring[(i + 1) % count];
         twice += a.x * b.y - b.x * a.y;
     }
     return std::abs(twice) / 2.0;
@@ -46,9 +58,14 @@ bool contains(const PolygonGeometry& poly, PointF point)
     return hitTest(AnnotationGeometry{poly}, point, 0.0);
 }
 
-bool hasVertex(const PolygonGeometry& poly, PointF point)
+bool contains(const RingSet& rings, PointF point)
 {
-    for (const PointF& v : poly.vertices) {
+    return hitTest(normalizedRegion(rings.outer, rings.holes), point, 0.0);
+}
+
+bool hasVertex(const Ring& ring, PointF point)
+{
+    for (const PointF& v : ring) {
         if (v.x == point.x && v.y == point.y) {
             return true;
         }
@@ -59,7 +76,23 @@ bool hasVertex(const PolygonGeometry& poly, PointF point)
 void requireRefusal(const RegionEdit& edit, RegionRefusal refusal)
 {
     REQUIRE(edit.refusal == refusal);
-    REQUIRE_FALSE(edit.ring.has_value());
+    REQUIRE_FALSE(edit.rings.has_value());
+}
+
+void requireAccepted(const RegionEdit& edit, std::size_t holes)
+{
+    REQUIRE(edit.refusal == RegionRefusal::None);
+    REQUIRE(edit.rings.has_value());
+    REQUIRE(edit.rings->holes.size() == holes);
+}
+
+// The area as the panel reports it, which must not be withheld.
+void requireMeasuredArea(const RingSet& rings, double expected)
+{
+    const ShapeMetrics metrics = measure(normalizedRegion(rings.outer, rings.holes), PixelSize{1.0, 1.0});
+    REQUIRE_FALSE(metrics.selfIntersecting);
+    REQUIRE(metrics.area.has_value());
+    REQUIRE(std::abs(*metrics.area - expected) < 1e-6);
 }
 
 } // namespace
@@ -98,82 +131,218 @@ TEST_CASE("capsule is deterministic", "[core][AnnotationRegion]")
 TEST_CASE("regionUnion of an empty base is the stamp", "[core][AnnotationRegion]")
 {
     const PolygonGeometry stamp = capsule({1, 2}, {9, 4}, 3);
-    const RegionEdit edit = regionUnion(PolygonGeometry{}, stamp);
+    const RegionEdit edit = regionUnion(RingSet{}, stamp);
     REQUIRE(edit.refusal == RegionRefusal::None);
-    REQUIRE(edit.ring.has_value());
-    REQUIRE(edit.ring->vertices.size() == stamp.vertices.size());
+    REQUIRE(edit.rings.has_value());
+    REQUIRE(edit.rings->outer.size() == stamp.vertices.size());
     for (std::size_t i = 0; i < stamp.vertices.size(); ++i) {
-        REQUIRE(edit.ring->vertices[i].x == stamp.vertices[i].x);
-        REQUIRE(edit.ring->vertices[i].y == stamp.vertices[i].y);
+        REQUIRE(edit.rings->outer[i].x == stamp.vertices[i].x);
+        REQUIRE(edit.rings->outer[i].y == stamp.vertices[i].y);
     }
 }
 
 TEST_CASE("regionUnion of two overlapping discs is one ring", "[core][AnnotationRegion]")
 {
-    const RegionEdit edit = regionUnion(disc({0, 0}, 5), disc({4, 0}, 5));
+    const RegionEdit edit = regionUnion(solid(disc({0, 0}, 5)), disc({4, 0}, 5));
     REQUIRE(edit.refusal == RegionRefusal::None);
-    REQUIRE(edit.ring.has_value());
-    REQUIRE(edit.ring->closed);
+    REQUIRE(edit.rings.has_value());
 
     // Lens of two r=5 discs d=4 apart: 2 r^2 acos(d / 2r) - (d / 2) sqrt(4 r^2 - d^2).
     const double lens = 50.0 * std::acos(0.4) - 2.0 * std::sqrt(84.0);
     // The stamps are 32-gons, whose area is 16 r^2 sin(pi / 16) rather than pi r^2; the lens scales with them.
     const double ratio = 16.0 * std::sin(kPi / 16.0) / kPi;
     const double expected = (2.0 * kPi * 25.0 - lens) * ratio;
-    REQUIRE(std::abs(shoelace(*edit.ring) - expected) < 0.01 * expected);
+    REQUIRE(std::abs(shoelace(edit.rings->outer) - expected) < 0.01 * expected);
 }
 
 TEST_CASE("regionUnion of disjoint discs is WouldSplit", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionUnion(disc({0, 0}, 2), disc({10, 0}, 2)), RegionRefusal::WouldSplit);
+    requireRefusal(regionUnion(solid(disc({0, 0}, 2)), disc({10, 0}, 2)), RegionRefusal::WouldSplit);
 }
 
-TEST_CASE("regionUnion closing a C makes WouldMakeHole", "[core][AnnotationRegion]")
+TEST_CASE("regionUnion closing a C makes one outer ring and one hole", "[core][AnnotationRegion]")
 {
     // The 0..10 square with a 4-wide channel (y 3..7) cut in from the right edge.
     const PolygonGeometry c{{PointF{0, 0}, PointF{10, 0}, PointF{10, 3}, PointF{3, 3}, PointF{3, 7},
                              PointF{10, 7}, PointF{10, 10}, PointF{0, 10}},
                             true};
-    requireRefusal(regionUnion(c, capsule({10, 2}, {10, 8}, 1)), RegionRefusal::WouldMakeHole);
+    const RegionEdit edit = regionUnion(solid(c), capsule({10, 2}, {10, 8}, 1));
+    requireAccepted(edit, 1);
+    // The C is 100 - 28. The capsule adds its half right of x = 10, (12 + pi) / 2, and the 1 x 4 of the channel
+    // it covers left of it.
+    const double expected = 72.0 + (12.0 + kPi) / 2.0 + 4.0;
+    const double area = shoelace(edit.rings->outer) - shoelace(edit.rings->holes.front());
+    REQUIRE(std::abs(area - expected) < 0.01 * expected);
 }
 
 TEST_CASE("regionUnion of a stamp inside the base is NoChange", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionUnion(square(), disc({5, 5}, 2)), RegionRefusal::NoChange);
+    requireRefusal(regionUnion(solid(square()), disc({5, 5}, 2)), RegionRefusal::NoChange);
 }
 
 TEST_CASE("regionDifference notches a square edge", "[core][AnnotationRegion]")
 {
-    const RegionEdit edit = regionDifference(square(), disc({10, 5}, 2));
+    const RegionEdit edit = regionDifference(solid(square()), disc({10, 5}, 2));
     REQUIRE(edit.refusal == RegionRefusal::None);
-    REQUIRE(edit.ring.has_value());
+    REQUIRE(edit.rings.has_value());
     const double expected = 100.0 - kPi * 4.0 / 2.0; // square less half a disc of r=2
-    REQUIRE(std::abs(shoelace(*edit.ring) - expected) < 0.01 * expected);
+    REQUIRE(std::abs(shoelace(edit.rings->outer) - expected) < 0.01 * expected);
 }
 
-TEST_CASE("regionDifference wholly inside is WouldMakeHole", "[core][AnnotationRegion]")
+TEST_CASE("regionDifference wholly inside makes a hole", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionDifference(square(), disc({5, 5}, 2)), RegionRefusal::WouldMakeHole);
+    const RegionEdit edit = regionDifference(solid(square()), disc({5, 5}, 2));
+    requireAccepted(edit, 1);
+    REQUIRE(std::abs(shoelace(edit.rings->outer) - 100.0) < 1e-6);
+    const double expected = kPi * 4.0;
+    REQUIRE(std::abs(shoelace(edit.rings->holes.front()) - expected) < 0.01 * expected);
+}
+
+TEST_CASE("erasing from a hole out through the edge leaves no hole", "[core][AnnotationRegion]")
+{
+    const RingSet base{square().vertices, {disc({5, 5}, 2).vertices}};
+    const RegionEdit edit = regionDifference(base, capsule({5, 5}, {12, 5}, 1));
+    requireAccepted(edit, 0);
+    // The channel is the strip x 5..10, y 4..6, area 10, less what the r = 2 disc already removed: the integral of
+    // sqrt(4 - y^2) over y -1..1, which is sqrt(3) + 2 pi / 3 = 3.8264. So 100 - 4 pi - 6.1736.
+    constexpr double kExpected = 81.2601;
+    REQUIRE(std::abs(shoelace(edit.rings->outer) - kExpected) < 0.01 * kExpected);
+}
+
+// An island inside a hole is a second piece.
+TEST_CASE("a stamp inside a hole that does not reach its edge is WouldSplit", "[core][AnnotationRegion]")
+{
+    const RingSet base{square().vertices, {square(3, 3, 4).vertices}};
+    requireRefusal(regionUnion(base, disc({5, 5}, 0.5)), RegionRefusal::WouldSplit);
+}
+
+// Joined to the region at one point only, which Clipper may return as a pinched hole.
+TEST_CASE("an island touching its hole's corner is WouldSplit", "[core][AnnotationRegion]")
+{
+    const RingSet base{square().vertices, {square(3, 3, 4).vertices}};
+    const PolygonGeometry island{{PointF{3, 3}, PointF{5, 4}, PointF{4, 5}}, true};
+    requireRefusal(regionUnion(base, island), RegionRefusal::WouldSplit);
+}
+
+TEST_CASE("filling a hole exactly removes it", "[core][AnnotationRegion]")
+{
+    const RingSet base{square().vertices, {disc({5, 5}, 2).vertices}};
+    const RegionEdit edit = regionUnion(base, disc({5, 5}, 2.5));
+    requireAccepted(edit, 0);
+    REQUIRE(std::abs(shoelace(edit.rings->outer) - 100.0) < 1e-6);
+}
+
+TEST_CASE("NoChange compares holes in any order", "[core][AnnotationRegion]")
+{
+    const Ring low = square(1, 1, 1).vertices;
+    const Ring high = square(7, 7, 1).vertices;
+    requireRefusal(regionUnion(RingSet{square().vertices, {low, high}}, disc({5, 5}, 0.5)), RegionRefusal::NoChange);
+    requireRefusal(regionUnion(RingSet{square().vertices, {high, low}}, disc({5, 5}, 0.5)), RegionRefusal::NoChange);
+}
+
+TEST_CASE("a changed hole is not NoChange", "[core][AnnotationRegion]")
+{
+    const RingSet base{square().vertices, {square(1, 1, 1).vertices, square(7, 7, 1).vertices}};
+    const RegionEdit edit = regionDifference(base, square(7, 7, 2));
+    requireAccepted(edit, 2);
+    requireMeasuredArea(*edit.rings, 95.0);
+}
+
+// The diamond's left corner lies on the square's left edge. Clipper may return that as one ring passing through
+// (0,5) twice, or as a separate hole; both must come out the same.
+TEST_CASE("a hole touching the outer ring at one vertex is accepted, however Clipper returns it",
+          "[core][AnnotationRegion]")
+{
+    const PolygonGeometry diamond{{PointF{0, 5}, PointF{2, 3}, PointF{4, 5}, PointF{2, 7}}, true};
+    const RegionEdit edit = regionDifference(solid(square()), diamond);
+    requireAccepted(edit, 1);
+    REQUIRE(edit.rings->holes.front().size() == 4);
+    REQUIRE(hasVertex(edit.rings->holes.front(), {0, 5}));
+    requireMeasuredArea(*edit.rings, 92.0);
+
+    // And it stays editable: a stamp that changes nothing says so.
+    requireRefusal(regionUnion(*edit.rings, disc({7, 5}, 1)), RegionRefusal::NoChange);
+}
+
+// A 3x3 block of unit cells less its corner cell; removing the middle cell touches that notch at (2,2). This is
+// what a wand's pixel staircases produce.
+TEST_CASE("a hole opened at a notch corner is accepted", "[core][AnnotationRegion]")
+{
+    const RingSet base{{PointF{0, 0}, PointF{3, 0}, PointF{3, 2}, PointF{2, 2}, PointF{2, 3}, PointF{0, 3}}, {}};
+    const RegionEdit edit = regionDifference(base, square(1, 1, 1));
+    requireAccepted(edit, 1);
+    REQUIRE(hasVertex(edit.rings->holes.front(), {2, 2}));
+    requireMeasuredArea(*edit.rings, 7.0);
+}
+
+// Every corner of the middle hole is shared with a neighbour, so no vertex of it is free of a touch.
+TEST_CASE("holes chained corner to corner are all accepted", "[core][AnnotationRegion]")
+{
+    RingSet rings = solid(square());
+    for (const PolygonGeometry& cell : {square(4, 4, 1), square(3, 3, 1), square(5, 3, 1), square(5, 5, 1),
+                                        square(3, 5, 1)}) {
+        const RegionEdit edit = regionDifference(rings, cell);
+        requireAccepted(edit, rings.holes.size() + 1);
+        rings = *edit.rings;
+    }
+    requireMeasuredArea(rings, 95.0);
+}
+
+// Clipper returns these two cases, unlike the ones above, as a single ring passing through the touching point twice.
+TEST_CASE("an outer ring pinched around a hole is taken apart", "[core][AnnotationRegion]")
+{
+    // The hole at (3,1) and the corner cut out at (4,0) touch at (4,1). The third cut is elsewhere.
+    RingSet rings = solid(square(0, 0, 5));
+    for (const PolygonGeometry& cell : {square(3, 1, 1), square(4, 0, 1), square(0, 4, 1)}) {
+        const RegionEdit edit = regionDifference(rings, cell);
+        requireAccepted(edit, 1);
+        rings = *edit.rings;
+    }
+    REQUIRE(rings.holes.front().size() == 4);
+    REQUIRE(hasVertex(rings.holes.front(), {4, 1}));
+    REQUIRE(hasVertex(rings.outer, {4, 1}));
+    requireMeasuredArea(rings, 22.0);
+}
+
+TEST_CASE("a pinched hole is taken apart into two", "[core][AnnotationRegion]")
+{
+    // An L-shaped hole of three cells; filling its corner leaves two that touch at (3,2).
+    RingSet rings = solid(square(0, 0, 5));
+    for (const PolygonGeometry& cell : {square(2, 1, 1), square(3, 1, 1), square(2, 2, 1)}) {
+        const RegionEdit edit = regionDifference(rings, cell);
+        requireAccepted(edit, 1);
+        rings = *edit.rings;
+    }
+    const RegionEdit edit = regionUnion(rings, square(2, 1, 1));
+    requireAccepted(edit, 2);
+    REQUIRE(hasVertex(edit.rings->holes[0], {3, 2}));
+    REQUIRE(hasVertex(edit.rings->holes[1], {3, 2}));
+    requireMeasuredArea(*edit.rings, 23.0);
+}
+
+TEST_CASE("two lobes joined at a point stay WouldSplit", "[core][AnnotationRegion]")
+{
+    requireRefusal(regionUnion(solid(square(0, 0, 4)), square(4, 4, 4)), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("regionDifference across the middle is WouldSplit", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionDifference(square(), capsule({-1, 5}, {11, 5}, 1)), RegionRefusal::WouldSplit);
+    requireRefusal(regionDifference(solid(square()), capsule({-1, 5}, {11, 5}, 1)), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("regionDifference covering the base is WouldEmpty", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionDifference(square(), disc({5, 5}, 20)), RegionRefusal::WouldEmpty);
+    requireRefusal(regionDifference(solid(square()), disc({5, 5}, 20)), RegionRefusal::WouldEmpty);
 }
 
 TEST_CASE("regionDifference missing the base is NoChange", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionDifference(square(), disc({50, 50}, 2)), RegionRefusal::NoChange);
+    requireRefusal(regionDifference(solid(square()), disc({50, 50}, 2)), RegionRefusal::NoChange);
 }
 
 TEST_CASE("regionDifference with an empty base is NoChange", "[core][AnnotationRegion]")
 {
-    requireRefusal(regionDifference(PolygonGeometry{}, disc({5, 5}, 2)), RegionRefusal::NoChange);
+    requireRefusal(regionDifference(RingSet{}, disc({5, 5}, 2)), RegionRefusal::NoChange);
 }
 
 // Every polygon saved before 2026-10-17 carries a duplicate vertex, and traced shapes carry collinear
@@ -183,8 +352,8 @@ TEST_CASE("a miss is NoChange for a ring with duplicate and collinear vertices",
     const PolygonGeometry base{{PointF{0, 0}, PointF{5, 0}, PointF{10, 0}, PointF{10, 10}, PointF{10, 10},
                                 PointF{0, 10}, PointF{0, 0}},
                                true};
-    requireRefusal(regionDifference(base, disc({50, 50}, 2)), RegionRefusal::NoChange);
-    requireRefusal(regionUnion(base, disc({5, 5}, 2)), RegionRefusal::NoChange);
+    requireRefusal(regionDifference(solid(base), disc({50, 50}, 2)), RegionRefusal::NoChange);
+    requireRefusal(regionUnion(solid(base), disc({5, 5}, 2)), RegionRefusal::NoChange);
 }
 
 TEST_CASE("edits keep untouched vertices exactly", "[core][AnnotationRegion]")
@@ -202,15 +371,15 @@ TEST_CASE("edits keep untouched vertices exactly", "[core][AnnotationRegion]")
     const PointF b = base.vertices[6];
     const PointF centre{(a.x + b.x) / 2.0, (a.y + b.y) / 2.0};
     constexpr double kRadius = 40.0;
-    const RegionEdit edit = regionDifference(base, disc(centre, kRadius));
+    const RegionEdit edit = regionDifference(solid(base), disc(centre, kRadius));
     REQUIRE(edit.refusal == RegionRefusal::None);
-    REQUIRE(edit.ring.has_value());
-    REQUIRE(shoelace(*edit.ring) < shoelace(base));
+    REQUIRE(edit.rings.has_value());
+    REQUIRE(shoelace(edit.rings->outer) < shoelace(base.vertices));
 
     int untouched = 0;
     for (const PointF& v : base.vertices) {
         if (std::hypot(v.x - centre.x, v.y - centre.y) > kRadius) {
-            REQUIRE(hasVertex(*edit.ring, v));
+            REQUIRE(hasVertex(edit.rings->outer, v));
             ++untouched;
         }
     }
@@ -222,16 +391,16 @@ TEST_CASE("EvenOdd keeps a bow-tie's interior", "[core][AnnotationRegion]")
     // Two triangular lobes of area 25 meeting at (5,5).
     const PolygonGeometry bowTie{{PointF{0, 0}, PointF{10, 10}, PointF{10, 0}, PointF{0, 10}}, true};
 
-    const RegionEdit bridged = regionUnion(bowTie, disc({5, 5}, 1));
+    const RegionEdit bridged = regionUnion(solid(bowTie), disc({5, 5}, 1));
     REQUIRE(bridged.refusal == RegionRefusal::None);
-    REQUIRE(bridged.ring.has_value());
-    REQUIRE(shoelace(*bridged.ring) >= 50.0);
-    REQUIRE(shoelace(*bridged.ring) <= 50.0 + kPi);
-    REQUIRE_FALSE(isSelfIntersecting(outline(AnnotationGeometry{*bridged.ring})));
-    REQUIRE_FALSE(contains(*bridged.ring, {5, 9}));
-    REQUIRE_FALSE(contains(*bridged.ring, {5, 1}));
+    REQUIRE(bridged.rings.has_value());
+    REQUIRE(shoelace(bridged.rings->outer) >= 50.0);
+    REQUIRE(shoelace(bridged.rings->outer) <= 50.0 + kPi);
+    REQUIRE_FALSE(isSelfIntersecting(outline(normalizedRegion(bridged.rings->outer, bridged.rings->holes))));
+    REQUIRE_FALSE(contains(*bridged.rings, {5, 9}));
+    REQUIRE_FALSE(contains(*bridged.rings, {5, 1}));
 
-    requireRefusal(regionUnion(bowTie, disc({1, 5}, 0.5)), RegionRefusal::WouldSplit);
+    requireRefusal(regionUnion(solid(bowTie), disc({1, 5}, 0.5)), RegionRefusal::WouldSplit);
 }
 
 // A pentagram's centre is wound twice: empty under even-odd, leaving five separate points, and filled under
@@ -243,7 +412,7 @@ TEST_CASE("a pentagram's centre is empty", "[core][AnnotationRegion]")
         const double angle = 2.0 * kPi * (2 * i) / 5.0;
         star.vertices.push_back(PointF{100.0 * std::cos(angle), 100.0 * std::sin(angle)});
     }
-    requireRefusal(regionDifference(star, disc({500, 500}, 2)), RegionRefusal::WouldSplit);
+    requireRefusal(regionDifference(solid(star), disc({500, 500}, 2)), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("unusable coordinates leave the base alone", "[core][AnnotationRegion]")
@@ -251,11 +420,13 @@ TEST_CASE("unusable coordinates leave the base alone", "[core][AnnotationRegion]
     for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
                              std::numeric_limits<double>::infinity(), 1e13, -1e13}) {
         const PolygonGeometry broken{{PointF{0, 0}, PointF{bad, 0}, PointF{5, 5}}, true};
-        requireRefusal(regionUnion(square(), broken), RegionRefusal::NoChange);
-        requireRefusal(regionDifference(square(), broken), RegionRefusal::NoChange);
-        requireRefusal(regionUnion(broken, square()), RegionRefusal::NoChange);
-        requireRefusal(regionDifference(broken, square()), RegionRefusal::NoChange);
-        requireRefusal(regionUnion(PolygonGeometry{}, broken), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(solid(square()), broken), RegionRefusal::NoChange);
+        requireRefusal(regionDifference(solid(square()), broken), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(solid(broken), square()), RegionRefusal::NoChange);
+        requireRefusal(regionDifference(solid(broken), square()), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(RingSet{}, broken), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(RingSet{square().vertices, {broken.vertices}}, square()),
+                       RegionRefusal::NoChange);
     }
 }
 
@@ -263,7 +434,7 @@ TEST_CASE("unusable coordinates leave the base alone", "[core][AnnotationRegion]
 TEST_CASE("a result pinched to a point is WouldSplit", "[core][AnnotationRegion]")
 {
     const PolygonGeometry wedge{{PointF{4, -1}, PointF{6, -1}, PointF{5, 10}}, true};
-    requireRefusal(regionDifference(square(), wedge), RegionRefusal::WouldSplit);
+    requireRefusal(regionDifference(solid(square()), wedge), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("simplifiedRing collapses a staircase", "[core][AnnotationRegion]")
@@ -280,6 +451,30 @@ TEST_CASE("simplifiedRing collapses a staircase", "[core][AnnotationRegion]")
     REQUIRE(simple.closed);
     REQUIRE(simple.vertices.size() >= static_cast<std::size_t>(kMinPolygonVertices));
     REQUIRE(simple.vertices.size() <= 4);
+}
+
+TEST_CASE("simplifiedRings simplifies every ring and keeps one that would collapse", "[core][AnnotationRegion]")
+{
+    // A right triangle with a staircase for its long side, and a triangular hole.
+    RingSet rings;
+    rings.outer.push_back(PointF{0, 0});
+    for (int i = 0; i < 1000; ++i) {
+        rings.outer.push_back(PointF{static_cast<double>(i), static_cast<double>(i + 1)});
+        rings.outer.push_back(PointF{static_cast<double>(i + 1), static_cast<double>(i + 1)});
+    }
+    rings.outer.push_back(PointF{1000, 0});
+    const Ring triangle{PointF{500, 100}, PointF{510, 100}, PointF{505, 110}};
+    rings.holes = {triangle};
+
+    const RingSet simple = simplifiedRings(rings, 100.0);
+    REQUIRE(simple.outer.size() >= static_cast<std::size_t>(kMinPolygonVertices));
+    REQUIRE(simple.outer.size() <= 4);
+    REQUIRE(simple.holes.size() == 1);
+    REQUIRE(sameRingSet(RingSet{simple.holes.front(), {}}, RingSet{triangle, {}}));
+
+    // A hole with vertices to spare loses them.
+    rings.holes = {Ring{PointF{500, 100}, PointF{550, 100.1}, PointF{600, 100}, PointF{600, 200}, PointF{500, 200}}};
+    REQUIRE(simplifiedRings(rings, 1.0).holes.front().size() == 4);
 }
 
 TEST_CASE("simplifiedRing keeps the polygon minimum", "[core][AnnotationRegion]")
@@ -318,7 +513,7 @@ TEST_CASE("a vertex barely inside the stamp is resolved exactly", "[core][Annota
         true};
     REQUIRE_FALSE(isSelfIntersecting(outline(AnnotationGeometry{base})));
 
-    requireRefusal(regionDifference(base, stamp), RegionRefusal::WouldSplit);
+    requireRefusal(regionDifference(solid(base), stamp), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("six-decimal vertices round-trip bit for bit", "[core][AnnotationRegion]")
@@ -326,11 +521,11 @@ TEST_CASE("six-decimal vertices round-trip bit for bit", "[core][AnnotationRegio
     const PolygonGeometry base{{PointF{987654.123456, 123456.000001}, PointF{987754.654321, 123456.100007},
                                 PointF{987754.000003, 123556.999999}, PointF{987654.500009, 123556.300001}},
                                true};
-    const RegionEdit edit = regionDifference(base, disc({987754.3, 123506.0}, 10));
+    const RegionEdit edit = regionDifference(solid(base), disc({987754.3, 123506.0}, 10));
     REQUIRE(edit.refusal == RegionRefusal::None);
-    REQUIRE(edit.ring.has_value());
+    REQUIRE(edit.rings.has_value());
     for (const PointF& v : base.vertices) {
-        REQUIRE(hasVertex(*edit.ring, v));
+        REQUIRE(hasVertex(edit.rings->outer, v));
     }
 }
 

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 namespace slideio::viewer::core
@@ -36,33 +38,38 @@ constexpr double kGridScale = gridUnitsPerPixel();
 
 // False for NaN, infinity and anything past the limit, whose conversion to the
 // grid would be unspecified or overflow inside Clipper.
-bool isUsable(const PolygonGeometry& poly)
+bool isUsable(const Ring& ring)
 {
-    return std::all_of(poly.vertices.begin(), poly.vertices.end(), [](const PointF& v) {
+    return std::all_of(ring.begin(), ring.end(), [](const PointF& v) {
         return std::abs(v.x) <= kMaxRegionCoordinate && std::abs(v.y) <= kMaxRegionCoordinate;
     });
 }
 
-Clipper2Lib::Path64 toGrid(const PolygonGeometry& poly)
+bool isUsable(const RingSet& rings)
+{
+    return isUsable(rings.outer)
+        && std::all_of(rings.holes.begin(), rings.holes.end(), [](const Ring& hole) { return isUsable(hole); });
+}
+
+Clipper2Lib::Path64 toGrid(const Ring& ring)
 {
     Clipper2Lib::Path64 path;
-    path.reserve(poly.vertices.size());
-    for (const PointF& v : poly.vertices) {
+    path.reserve(ring.size());
+    for (const PointF& v : ring) {
         path.emplace_back(static_cast<int64_t>(std::llround(v.x * kGridScale)),
                           static_cast<int64_t>(std::llround(v.y * kGridScale)));
     }
     return path;
 }
 
-PolygonGeometry fromGrid(const Clipper2Lib::Path64& path)
+Ring fromGrid(const Clipper2Lib::Path64& path)
 {
-    PolygonGeometry poly{{}, true};
-    poly.vertices.reserve(path.size());
+    Ring ring;
+    ring.reserve(path.size());
     for (const Clipper2Lib::Point64& p : path) {
-        poly.vertices.push_back(PointF{static_cast<double>(p.x) / kGridScale,
-                                       static_cast<double>(p.y) / kGridScale});
+        ring.push_back(PointF{static_cast<double>(p.x) / kGridScale, static_cast<double>(p.y) / kGridScale});
     }
-    return poly;
+    return ring;
 }
 
 // Consecutive equal points, the closing pair included, are one point to Clipper.
@@ -99,13 +106,125 @@ bool sameRing(const Clipper2Lib::Path64& a, Clipper2Lib::Path64 b)
     return false;
 }
 
-// True when a ring passes through one point twice: two parts joined at a point.
-bool isPinched(Clipper2Lib::Path64 path)
+// An outer ring and its holes on the grid.
+struct GridRings
 {
-    std::sort(path.begin(), path.end(), [](const Clipper2Lib::Point64& a, const Clipper2Lib::Point64& b) {
-        return a.x != b.x ? a.x < b.x : a.y < b.y;
+    Clipper2Lib::Path64 outer;
+    Clipper2Lib::Paths64 holes;
+};
+
+// The same rings, the holes in any order.
+bool sameRings(const GridRings& a, const GridRings& b)
+{
+    if (a.holes.size() != b.holes.size() || !sameRing(a.outer, b.outer)) {
+        return false;
+    }
+    std::vector<bool> matched(b.holes.size(), false);
+    return std::all_of(a.holes.begin(), a.holes.end(), [&](const Clipper2Lib::Path64& hole) {
+        for (std::size_t i = 0; i < b.holes.size(); ++i) {
+            if (!matched[i] && sameRing(hole, b.holes[i])) {
+                matched[i] = true;
+                return true;
+            }
+        }
+        return false;
     });
-    return std::adjacent_find(path.begin(), path.end()) != path.end();
+}
+
+bool gridLess(const Clipper2Lib::Point64& a, const Clipper2Lib::Point64& b)
+{
+    return a.x != b.x ? a.x < b.x : a.y < b.y;
+}
+
+// The points a ring passes through more than once, sorted.
+Clipper2Lib::Path64 repeatedVertices(const Clipper2Lib::Path64& path)
+{
+    Clipper2Lib::Path64 sorted = path;
+    std::sort(sorted.begin(), sorted.end(), gridLess);
+    Clipper2Lib::Path64 repeated;
+    for (std::size_t i = 1; i < sorted.size(); ++i) {
+        if (sorted[i] == sorted[i - 1] && (repeated.empty() || repeated.back() != sorted[i])) {
+            repeated.push_back(sorted[i]);
+        }
+    }
+    return repeated;
+}
+
+// `path` cut at every point it passes through more than once, so that no loop
+// repeats a vertex. Clipper may return rings that touch at a vertex as one such
+// path. A path that repeats nothing is its own only loop.
+Clipper2Lib::Paths64 unpinched(const Clipper2Lib::Path64& path)
+{
+    const Clipper2Lib::Path64 repeated = repeatedVertices(path);
+    if (repeated.empty()) {
+        return {path};
+    }
+
+    Clipper2Lib::Paths64 loops;
+    // Fewer than three points enclose nothing.
+    const auto keep = [&loops](Clipper2Lib::Path64 loop) {
+        if (loop.size() >= kMinPolygonVertices) {
+            loops.push_back(std::move(loop));
+        }
+    };
+    // The walk so far. Coming back to a point on it closes the loop walked
+    // since, which is cut out; the walk goes on from that point.
+    Clipper2Lib::Path64 walk;
+    for (const Clipper2Lib::Point64& p : path) {
+        if (std::binary_search(repeated.begin(), repeated.end(), p, gridLess)) {
+            const auto earlier = std::find(walk.begin(), walk.end(), p);
+            if (earlier != walk.end()) {
+                keep(Clipper2Lib::Path64(earlier, walk.end()));
+                walk.erase(earlier, walk.end());
+            }
+        }
+        walk.push_back(p);
+    }
+    keep(std::move(walk));
+    return loops;
+}
+
+// Which side of `ring` a loop that does not cross it lies on, by the loop's
+// first vertex that is not a touch. IsOn when every vertex is one.
+Clipper2Lib::PointInPolygonResult sideOf(const Clipper2Lib::Path64& loop, const Clipper2Lib::Path64& ring)
+{
+    for (const Clipper2Lib::Point64& p : loop) {
+        const Clipper2Lib::PointInPolygonResult side = Clipper2Lib::PointInPolygon(p, ring);
+        if (side != Clipper2Lib::PointInPolygonResult::IsOn) {
+            return side;
+        }
+    }
+    return Clipper2Lib::PointInPolygonResult::IsOn;
+}
+
+// False when one of the loops lies inside another, and so encloses an island.
+bool areSideBySide(const Clipper2Lib::Paths64& loops)
+{
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        for (std::size_t j = 0; j < loops.size(); ++j) {
+            if (i != j && sideOf(loops[i], loops[j]) != Clipper2Lib::PointInPolygonResult::IsOutside) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Moves the loop that contains all the others to the front. False when there is
+// none: the loops are parts joined at a point.
+bool outerLoopFirst(Clipper2Lib::Paths64& loops)
+{
+    if (loops.empty()) {
+        return false;
+    }
+    // Only the largest can contain the rest.
+    const auto largest = std::max_element(loops.begin(), loops.end(), [](const auto& a, const auto& b) {
+        return std::abs(Clipper2Lib::Area(a)) < std::abs(Clipper2Lib::Area(b));
+    });
+    std::iter_swap(loops.begin(), largest);
+    return std::all_of(loops.begin() + 1, loops.end(), [&](const Clipper2Lib::Path64& loop) {
+        return sideOf(loop, loops.front()) == Clipper2Lib::PointInPolygonResult::IsInside;
+    });
 }
 
 RegionEdit refused(RegionRefusal refusal)
@@ -113,8 +232,8 @@ RegionEdit refused(RegionRefusal refusal)
     return RegionEdit{std::nullopt, refusal};
 }
 
-// None when the tree is one outer ring without holes.
-RegionRefusal classify(const Clipper2Lib::PolyTree64& tree)
+// Fills `rings` from Clipper's result, or says why it is not one piece.
+RegionRefusal readTree(const Clipper2Lib::PolyTree64& tree, GridRings& rings)
 {
     if (tree.Count() == 0) {
         return RegionRefusal::WouldEmpty;
@@ -122,34 +241,67 @@ RegionRefusal classify(const Clipper2Lib::PolyTree64& tree)
     if (tree.Count() > 1) {
         return RegionRefusal::WouldSplit;
     }
-    return tree.Child(0)->Count() > 0 ? RegionRefusal::WouldMakeHole : RegionRefusal::None;
+    const Clipper2Lib::PolyPath64& outer = *tree.Child(0);
+    Clipper2Lib::Paths64 loops = unpinched(outer.Polygon());
+    if (!outerLoopFirst(loops)) {
+        return RegionRefusal::WouldSplit;
+    }
+    rings.outer = std::move(loops.front());
+    loops.erase(loops.begin());
+    if (!areSideBySide(loops)) {
+        return RegionRefusal::WouldSplit;
+    }
+    rings.holes = std::move(loops);
+
+    for (std::size_t i = 0; i < outer.Count(); ++i) {
+        const Clipper2Lib::PolyPath64& hole = *outer.Child(i);
+        Clipper2Lib::Paths64 holeLoops = unpinched(hole.Polygon());
+        if (hole.Count() > 0 || !areSideBySide(holeLoops)) {
+            return RegionRefusal::WouldSplit;
+        }
+        std::move(holeLoops.begin(), holeLoops.end(), std::back_inserter(rings.holes));
+    }
+    return RegionRefusal::None;
 }
 
-RegionEdit combine(Clipper2Lib::ClipType operation, const PolygonGeometry& base, const PolygonGeometry& stamp)
+RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const PolygonGeometry& stamp)
 {
-    const Clipper2Lib::Path64 basePath = toGrid(base);
+    GridRings before{toGrid(base.outer), {}};
+    before.holes.reserve(base.holes.size());
+    for (const Ring& hole : base.holes) {
+        before.holes.push_back(toGrid(hole));
+    }
 
     Clipper2Lib::Clipper64 clipper;
-    clipper.AddSubject({basePath});
-    clipper.AddClip({toGrid(stamp)});
+    // Under even-odd, a ring inside the outer one is a hole.
+    clipper.AddSubject({before.outer});
+    clipper.AddSubject(before.holes);
+    clipper.AddClip({toGrid(stamp.vertices)});
 
     // A tree rather than a list of paths, so a hole is told from a second
     // piece by nesting and not inferred from orientation.
     Clipper2Lib::PolyTree64 tree;
     Clipper2Lib::Paths64 open;
     clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
-    const RegionRefusal refusal = classify(tree);
-    if (refusal != RegionRefusal::None) {
+    GridRings after;
+    if (const RegionRefusal refusal = readTree(tree, after); refusal != RegionRefusal::None) {
         return refused(refusal);
     }
-    const Clipper2Lib::PolyPath64& outer = *tree.Child(0);
-    if (isPinched(outer.Polygon())) {
-        return refused(RegionRefusal::WouldSplit);
+
+    before.outer = withoutRepeats(std::move(before.outer));
+    for (Clipper2Lib::Path64& hole : before.holes) {
+        hole = withoutRepeats(std::move(hole));
     }
-    if (sameRing(outer.Polygon(), withoutRepeats(basePath))) {
+    if (sameRings(after, before)) {
         return refused(RegionRefusal::NoChange);
     }
-    return RegionEdit{fromGrid(outer.Polygon()), RegionRefusal::None};
+
+    RingSet rings{fromGrid(after.outer), {}};
+    rings.holes.reserve(after.holes.size());
+    for (const Clipper2Lib::Path64& hole : after.holes) {
+        rings.holes.push_back(fromGrid(hole));
+    }
+    return RegionEdit{std::move(rings), RegionRefusal::None};
 }
 
 // `steps` + 1 points on the circle, from `startAngle` through `sweep`.
@@ -164,20 +316,20 @@ void appendArc(std::vector<PointF>& out, PointF centre, double radius, double st
 
 } // namespace
 
-RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp)
+RegionEdit regionUnion(const RingSet& base, const PolygonGeometry& stamp)
 {
-    if (!isUsable(base) || !isUsable(stamp)) {
+    if (!isUsable(base) || !isUsable(stamp.vertices)) {
         return refused(RegionRefusal::NoChange);
     }
-    if (base.vertices.empty()) {
-        return RegionEdit{stamp, RegionRefusal::None};
+    if (base.outer.empty()) {
+        return RegionEdit{RingSet{stamp.vertices, {}}, RegionRefusal::None};
     }
     return combine(Clipper2Lib::ClipType::Union, base, stamp);
 }
 
-RegionEdit regionDifference(const PolygonGeometry& base, const PolygonGeometry& stamp)
+RegionEdit regionDifference(const RingSet& base, const PolygonGeometry& stamp)
 {
-    if (!isUsable(base) || !isUsable(stamp) || base.vertices.empty()) {
+    if (!isUsable(base) || !isUsable(stamp.vertices) || base.outer.empty()) {
         return refused(RegionRefusal::NoChange);
     }
     return combine(Clipper2Lib::ClipType::Difference, base, stamp);
@@ -218,6 +370,19 @@ PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance)
     }
     if (isSelfIntersecting(outline(AnnotationGeometry{result}))) {
         return ring;
+    }
+    return result;
+}
+
+RingSet simplifiedRings(const RingSet& rings, double tolerance)
+{
+    const auto simplified = [tolerance](const Ring& ring) {
+        return simplifiedRing(PolygonGeometry{ring, true}, tolerance).vertices;
+    };
+    RingSet result{simplified(rings.outer), {}};
+    result.holes.reserve(rings.holes.size());
+    for (const Ring& hole : rings.holes) {
+        result.holes.push_back(simplified(hole));
     }
     return result;
 }
