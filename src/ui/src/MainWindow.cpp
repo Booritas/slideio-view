@@ -3653,7 +3653,9 @@ MainWindow::MainWindow(QWidget* parent)
     });
     m_impl->results->setOnError([this](const std::string& message) {
         // The service has already detached. The box is shown from a fresh
-        // event rather than inside the service's own callback.
+        // event rather than inside the service's own callback. A detach all
+        // the same, though it does not come through detachResults().
+        m_impl->bumpRevision();
         m_impl->viewportWidget->setResultsService(nullptr);
         m_impl->resultsWorkspacePath.clear();
         m_impl->resultsPanel->scheduleRebuild();
@@ -4073,7 +4075,16 @@ bool MainWindow::setScene(int index)
     if (filePath.empty() || m_impl->lastOpenedFilePath.empty()) {
         return false;
     }
-    if (index < 0 || static_cast<std::size_t>(index) >= m_impl->viewportWidget->slideInfo().scenes.size()) {
+    // While another file loads, and after its open failed, the scene list is
+    // still the previous file's and says nothing about this one.
+    const core::SlideInfo& info = m_impl->viewportWidget->slideInfo();
+    if (info.filePath != filePath) {
+        return false;
+    }
+    // By the scene's own index, not its place in the list: a scene that could
+    // not be read is missing from the list and leaves a gap in the indices.
+    if (std::none_of(info.scenes.begin(), info.scenes.end(),
+                     [index](const core::SceneInfo& scene) { return scene.index == index; })) {
         return false;
     }
     // The scene already on screen: nothing to open. Opening it
