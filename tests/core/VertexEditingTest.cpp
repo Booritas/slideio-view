@@ -105,7 +105,7 @@ TEST_CASE("outline drops a duplicate that the stored vertices keep",
     const Outline shape = outline(AnnotationGeometry{withDuplicate});
 
     REQUIRE(withDuplicate.vertices.size() == 4);
-    REQUIRE(shape.points.size() == 3);
+    REQUIRE(shape.rings[0].size() == 3);
 }
 
 TEST_CASE("a negative tolerance behaves as zero", "[core][VertexEditing]")

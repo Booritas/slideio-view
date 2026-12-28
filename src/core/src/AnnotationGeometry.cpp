@@ -49,6 +49,15 @@ bool hitTestShape(const RectangleGeometry& rect, PointF point, double tolerance)
         && point.y <= box.y + box.height + tolerance;
 }
 
+/// The outline of every shape but a region: one ring, or one open path.
+Outline singlePath(Ring points, bool closed)
+{
+    Outline result;
+    result.rings.push_back(std::move(points));
+    result.closed = closed;
+    return result;
+}
+
 AnnotationType typeOfShape(const RectangleGeometry&)
 {
     return AnnotationType::Rectangle;
@@ -57,11 +66,11 @@ AnnotationType typeOfShape(const RectangleGeometry&)
 Outline outlineShape(const RectangleGeometry& rect)
 {
     const RectF box = normalized(rect);
-    return Outline{{PointF{box.x, box.y},
-                    PointF{box.x + box.width, box.y},
-                    PointF{box.x + box.width, box.y + box.height},
-                    PointF{box.x, box.y + box.height}},
-                   true};
+    return singlePath({PointF{box.x, box.y},
+                       PointF{box.x + box.width, box.y},
+                       PointF{box.x + box.width, box.y + box.height},
+                       PointF{box.x, box.y + box.height}},
+                      true);
 }
 
 AnnotationGeometry translatedShape(const RectangleGeometry& rect, double dx, double dy)
@@ -70,9 +79,9 @@ AnnotationGeometry translatedShape(const RectangleGeometry& rect, double dx, dou
                              PointF{rect.bottomRight.x + dx, rect.bottomRight.y + dy}};
 }
 
-RectF normalized(const PolygonGeometry& poly)
+RectF boundsOf(const std::vector<PointF>& vertices)
 {
-    if (poly.vertices.empty()) {
+    if (vertices.empty()) {
         // A sentinel, not a box at the origin: an empty polygon has no extent
         // and no position, and RectF cannot say so. No reachable path produces
         // one -- the serializer refuses below kMinPolygonVertices on both read
@@ -82,17 +91,28 @@ RectF normalized(const PolygonGeometry& poly)
         // them can meet.
         return RectF{0.0, 0.0, 0.0, 0.0};
     }
-    double x0 = poly.vertices.front().x;
-    double y0 = poly.vertices.front().y;
+    double x0 = vertices.front().x;
+    double y0 = vertices.front().y;
     double x1 = x0;
     double y1 = y0;
-    for (const PointF& vertex : poly.vertices) {
+    for (const PointF& vertex : vertices) {
         x0 = std::min(x0, vertex.x);
         y0 = std::min(y0, vertex.y);
         x1 = std::max(x1, vertex.x);
         y1 = std::max(y1, vertex.y);
     }
     return RectF{x0, y0, x1 - x0, y1 - y0};
+}
+
+RectF normalized(const PolygonGeometry& poly)
+{
+    return boundsOf(poly.vertices);
+}
+
+// Holes lie inside the outer ring, so it alone bounds the shape.
+RectF normalized(const RegionGeometry& region)
+{
+    return boundsOf(region.outer);
 }
 
 /// Even-odd ray casting (Franklin's algorithm). The half-open vertical span
@@ -126,34 +146,61 @@ double distanceToSegment(PointF a, PointF b, PointF point)
     return std::hypot(point.x - nearest.x, point.y - nearest.y);
 }
 
-bool hitTestShape(const PolygonGeometry& poly, PointF point, double tolerance)
+/// True when `point` is within `tolerance` of the path through `vertices`.
+bool nearPath(const std::vector<PointF>& vertices, bool closed, PointF point, double tolerance)
 {
-    const std::size_t count = poly.vertices.size();
+    const std::size_t count = vertices.size();
     if (count == 0) {
         return false;
     }
     if (count == 1) {
-        return std::hypot(point.x - poly.vertices[0].x, point.y - poly.vertices[0].y)
-               <= tolerance;
-    }
-    // An open path has no interior, however enclosing its shape looks.
-    if (poly.closed && count >= kMinPolygonVertices && pointInPolygon(poly.vertices, point)) {
-        return true;
+        return std::hypot(point.x - vertices[0].x, point.y - vertices[0].y) <= tolerance;
     }
     // A closed shape tests its closing segment too; an open one stops one short.
-    const std::size_t segments = poly.closed ? count : count - 1;
+    const std::size_t segments = closed ? count : count - 1;
     for (std::size_t i = 0; i < segments; ++i) {
-        if (distanceToSegment(poly.vertices[i], poly.vertices[(i + 1) % count], point)
-            <= tolerance) {
+        if (distanceToSegment(vertices[i], vertices[(i + 1) % count], point) <= tolerance) {
             return true;
         }
     }
     return false;
 }
 
+/// A ring below three vertices encloses nothing.
+bool insideRing(const Ring& ring, PointF point)
+{
+    return ring.size() >= kMinPolygonVertices && pointInPolygon(ring, point);
+}
+
+bool hitTestShape(const PolygonGeometry& poly, PointF point, double tolerance)
+{
+    // An open path has no interior, however enclosing its shape looks.
+    return (poly.closed && insideRing(poly.vertices, point))
+        || nearPath(poly.vertices, poly.closed, point, tolerance);
+}
+
+// Even-odd over all the rings together, as resultContains does and as the
+// painter's OddEvenFill paints them: a click in a hole misses, one on its edge
+// hits.
+bool hitTestShape(const RegionGeometry& region, PointF point, double tolerance)
+{
+    bool inside = insideRing(region.outer, point);
+    for (const Ring& hole : region.holes) {
+        inside = inside != insideRing(hole, point);
+    }
+    return inside || nearPath(region.outer, true, point, tolerance)
+        || std::any_of(region.holes.begin(), region.holes.end(),
+                       [&](const Ring& hole) { return nearPath(hole, true, point, tolerance); });
+}
+
 AnnotationType typeOfShape(const PolygonGeometry& poly)
 {
     return poly.closed ? AnnotationType::Polygon : AnnotationType::Polyline;
+}
+
+AnnotationType typeOfShape(const RegionGeometry&)
+{
+    return AnnotationType::Region;
 }
 
 /// Exact equality, deliberately. A zero-length segment is the degeneracy that
@@ -164,7 +211,7 @@ bool samePoint(PointF a, PointF b)
     return a.x == b.x && a.y == b.y;
 }
 
-Outline outlineShape(const PolygonGeometry& poly)
+std::vector<PointF> withoutConsecutiveDuplicates(const std::vector<PointF>& vertices, bool closed)
 {
     // Consecutive duplicates are dropped. They describe a zero-length segment,
     // which paints nothing, encloses nothing and adds nothing to the shoelace
@@ -178,30 +225,57 @@ Outline outlineShape(const PolygonGeometry& poly)
     // Done here rather than on the stored vertices because this is the one
     // place painting, hit-testing and measurement all read, so it repairs
     // annotations already on disk without rewriting a single file.
-    Outline result;
-    result.closed = poly.closed;
-    result.points.reserve(poly.vertices.size());
-    for (const PointF& vertex : poly.vertices) {
-        if (!result.points.empty() && samePoint(result.points.back(), vertex)) {
+    std::vector<PointF> result;
+    result.reserve(vertices.size());
+    for (const PointF& vertex : vertices) {
+        if (!result.empty() && samePoint(result.back(), vertex)) {
             continue;
         }
-        result.points.push_back(vertex);
+        result.push_back(vertex);
     }
     // On a closed shape the last point joins back to the first, so a final
     // point equal to the first is the same degeneracy by the other route.
-    if (result.closed && result.points.size() > 1
-        && samePoint(result.points.front(), result.points.back())) {
-        result.points.pop_back();
+    if (closed && result.size() > 1 && samePoint(result.front(), result.back())) {
+        result.pop_back();
     }
     return result;
+}
+
+Outline outlineShape(const PolygonGeometry& poly)
+{
+    return singlePath(withoutConsecutiveDuplicates(poly.vertices, poly.closed), poly.closed);
+}
+
+Outline outlineShape(const RegionGeometry& region)
+{
+    Outline result = singlePath(withoutConsecutiveDuplicates(region.outer, true), true);
+    for (const Ring& hole : region.holes) {
+        result.rings.push_back(withoutConsecutiveDuplicates(hole, true));
+    }
+    return result;
+}
+
+void translate(std::vector<PointF>& vertices, double dx, double dy)
+{
+    for (PointF& vertex : vertices) {
+        vertex.x += dx;
+        vertex.y += dy;
+    }
 }
 
 AnnotationGeometry translatedShape(const PolygonGeometry& poly, double dx, double dy)
 {
     PolygonGeometry moved = poly;
-    for (PointF& vertex : moved.vertices) {
-        vertex.x += dx;
-        vertex.y += dy;
+    translate(moved.vertices, dx, dy);
+    return moved;
+}
+
+AnnotationGeometry translatedShape(const RegionGeometry& region, double dx, double dy)
+{
+    RegionGeometry moved = region;
+    translate(moved.outer, dx, dy);
+    for (Ring& hole : moved.holes) {
+        translate(hole, dx, dy);
     }
     return moved;
 }
@@ -214,15 +288,14 @@ Outline outlineShape(const EllipseGeometry& ellipse)
     const double a = box.width * 0.5;
     const double b = box.height * 0.5;
 
-    Outline result;
-    result.closed = true;
-    result.points.reserve(kEllipseOutlineVertices);
+    Ring points;
+    points.reserve(kEllipseOutlineVertices);
     for (std::size_t i = 0; i < kEllipseOutlineVertices; ++i) {
         const double theta = 2.0 * kPi * static_cast<double>(i)
                            / static_cast<double>(kEllipseOutlineVertices);
-        result.points.push_back(PointF{cx + a * std::cos(theta), cy + b * std::sin(theta)});
+        points.push_back(PointF{cx + a * std::cos(theta), cy + b * std::sin(theta)});
     }
-    return result;
+    return singlePath(std::move(points), true);
 }
 
 // The outline IS the shape (design spec 3), so the hit test runs over exactly
@@ -231,7 +304,7 @@ Outline outlineShape(const EllipseGeometry& ellipse)
 bool hitTestShape(const EllipseGeometry& ellipse, PointF point, double tolerance)
 {
     Outline shape = outlineShape(ellipse);
-    return hitTestShape(PolygonGeometry{std::move(shape.points), true}, point, tolerance);
+    return hitTestShape(PolygonGeometry{std::move(shape.rings[0]), true}, point, tolerance);
 }
 
 AnnotationType typeOfShape(const EllipseGeometry&)
@@ -256,6 +329,13 @@ bool wellDefinedArea(const EllipseGeometry&)
 }
 
 bool wellDefinedArea(const PolygonGeometry&)
+{
+    return false;
+}
+
+// The rings are the user's or the arithmetic's; nothing promises that they do
+// not cross.
+bool wellDefinedArea(const RegionGeometry&)
 {
     return false;
 }
@@ -320,7 +400,7 @@ AnnotationType typeOfShape(const TextGeometry&)
 // which is the truth about a marker and needs no code of its own.
 Outline outlineShape(const PointGeometry& marker)
 {
-    return Outline{{marker.position}, false};
+    return singlePath({marker.position}, false);
 }
 
 // Tail first, head second: the painter derives the head's direction from these
@@ -328,13 +408,13 @@ Outline outlineShape(const PointGeometry& marker)
 // load-bearing.
 Outline outlineShape(const ArrowGeometry& arrow)
 {
-    return Outline{{arrow.tail, arrow.head}, false};
+    return singlePath({arrow.tail, arrow.head}, false);
 }
 
 // The anchor, open: like a marker, a text has nothing to measure.
 Outline outlineShape(const TextGeometry& text)
 {
-    return Outline{{text.anchor}, false};
+    return singlePath({text.anchor}, false);
 }
 
 AnnotationGeometry translatedShape(const PointGeometry& marker, double dx, double dy)
@@ -409,12 +489,12 @@ AnnotationType typeOfShape(const AngleGeometry&)
 
 Outline outlineShape(const RulerGeometry& ruler)
 {
-    return Outline{{ruler.start, ruler.end}, false};
+    return singlePath({ruler.start, ruler.end}, false);
 }
 
 Outline outlineShape(const AngleGeometry& angle)
 {
-    return Outline{{angle.first, angle.vertex, angle.second}, false};
+    return singlePath({angle.first, angle.vertex, angle.second}, false);
 }
 
 AnnotationGeometry translatedShape(const RulerGeometry& ruler, double dx, double dy)
@@ -437,6 +517,23 @@ bool wellDefinedArea(const RulerGeometry&)
 bool wellDefinedArea(const AngleGeometry&)
 {
     return false;
+}
+
+bool sameRing(const Ring& a, const Ring& b)
+{
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), samePoint);
+}
+
+/// Which side of `ring` the ring `inner` is on, by its first vertex off
+/// `ring`'s boundary; nullopt when every vertex is on it.
+std::optional<bool> liesInside(const Ring& inner, const Ring& ring)
+{
+    for (const PointF& vertex : inner) {
+        if (!nearPath(ring, true, vertex, 0.0)) {
+            return insideRing(ring, vertex);
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -466,6 +563,14 @@ bool hitTest(const AnnotationGeometry& geom, PointF point, double toleranceSlide
                       geom);
 }
 
+bool hitTestOuter(const AnnotationGeometry& geometry, PointF point, double toleranceSlideUnits)
+{
+    if (const auto* region = std::get_if<RegionGeometry>(&geometry)) {
+        return hitTest(PolygonGeometry{region->outer, true}, point, toleranceSlideUnits);
+    }
+    return hitTest(geometry, point, toleranceSlideUnits);
+}
+
 AnnotationType typeOf(const AnnotationGeometry& geom)
 {
     return std::visit([](const auto& shape) { return typeOfShape(shape); }, geom);
@@ -484,6 +589,49 @@ AnnotationGeometry translated(const AnnotationGeometry& geom, double dx, double 
 bool hasWellDefinedArea(const AnnotationGeometry& geom)
 {
     return std::visit([](const auto& shape) { return wellDefinedArea(shape); }, geom);
+}
+
+AnnotationGeometry normalizedRegion(Ring outer, std::vector<Ring> holes)
+{
+    if (holes.empty()) {
+        return PolygonGeometry{std::move(outer), true};
+    }
+    return RegionGeometry{std::move(outer), std::move(holes)};
+}
+
+std::optional<RingSet> ringSetOf(const AnnotationGeometry& geometry)
+{
+    if (const auto* region = std::get_if<RegionGeometry>(&geometry)) {
+        return RingSet{region->outer, region->holes};
+    }
+    const auto* poly = std::get_if<PolygonGeometry>(&geometry);
+    if (poly != nullptr && poly->closed) {
+        return RingSet{poly->vertices, {}};
+    }
+    return std::nullopt;
+}
+
+bool sameRingSet(const RingSet& a, const RingSet& b)
+{
+    return sameRing(a.outer, b.outer)
+        && std::equal(a.holes.begin(), a.holes.end(), b.holes.begin(), b.holes.end(), sameRing);
+}
+
+bool ringsNested(const Ring& outer, const std::vector<Ring>& holes)
+{
+    for (std::size_t i = 0; i < holes.size(); ++i) {
+        // An undecidable hole fails both tests: it is not known to be inside
+        // the outer ring, nor known to be outside another hole.
+        if (!liesInside(holes[i], outer).value_or(false)) {
+            return false;
+        }
+        for (std::size_t j = 0; j < holes.size(); ++j) {
+            if (j != i && liesInside(holes[i], holes[j]).value_or(true)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace slideio::viewer::core

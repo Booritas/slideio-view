@@ -108,27 +108,51 @@ Outline scaledOutline(const Outline& shape, PixelSize pixelSize)
 
     Outline scaled;
     scaled.closed = shape.closed;
-    scaled.points.reserve(shape.points.size());
-    for (const PointF& p : shape.points) {
-        scaled.points.push_back(PointF{p.x * sx, p.y * sy});
+    scaled.rings = shape.rings;
+    for (Ring& ring : scaled.rings) {
+        for (PointF& p : ring) {
+            p = PointF{p.x * sx, p.y * sy};
+        }
     }
     return scaled;
+}
+
+/// Strict straddle on both sides: ab and cd pass through one another.
+bool segmentsCrossProperly(PointF a, PointF b, PointF c, PointF d)
+{
+    const double d1 = cross(c, d, a);
+    const double d2 = cross(c, d, b);
+    const double d3 = cross(a, b, c);
+    const double d4 = cross(a, b, d);
+    return ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
+}
+
+/// True when ab and cd lie on one line and share more than a point of it.
+bool segmentsOverlap(PointF a, PointF b, PointF c, PointF d)
+{
+    if (cross(a, b, c) != 0.0 || cross(a, b, d) != 0.0) {
+        return false;
+    }
+    const double sharedX = std::min(std::max(a.x, b.x), std::max(c.x, d.x))
+                         - std::max(std::min(a.x, b.x), std::min(c.x, d.x));
+    const double sharedY = std::min(std::max(a.y, b.y), std::max(c.y, d.y))
+                         - std::max(std::min(a.y, b.y), std::min(c.y, d.y));
+    // On an axis-parallel line one of the two spans is always zero.
+    return sharedX >= 0.0 && sharedY >= 0.0 && (sharedX > 0.0 || sharedY > 0.0);
 }
 
 /// True when segments ab and cd share any point. Endpoints count, so callers
 /// must exclude adjacent pairs themselves.
 bool segmentsIntersect(PointF a, PointF b, PointF c, PointF d)
 {
+    if (segmentsCrossProperly(a, b, c, d)) {
+        return true;
+    }
     const double d1 = cross(c, d, a);
     const double d2 = cross(c, d, b);
     const double d3 = cross(a, b, c);
     const double d4 = cross(a, b, d);
-
-    // Strict straddle on both sides: a proper crossing.
-    if (((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))) {
-        return true;
-    }
 
     // Collinear touching or overlap. This is the case that makes a trace
     // doubling back along itself count as self-intersecting.
@@ -145,6 +169,83 @@ bool segmentsIntersect(PointF a, PointF b, PointF c, PointF d)
         return true;
     }
     return false;
+}
+
+/// True when two non-adjacent segments of one ring, or of one open path, share
+/// any point.
+bool ringCrossesItself(const Ring& p, bool closed)
+{
+    const std::size_t n = p.size();
+
+    // Below three points there is no pair of non-adjacent segments to cross.
+    if (n < 3) {
+        return false;
+    }
+
+    const std::size_t segmentCount = closed ? n : n - 1;
+
+    for (std::size_t i = 0; i < segmentCount; ++i) {
+        const PointF a = p[i];
+        const PointF b = p[(i + 1) % n];
+        for (std::size_t j = i + 1; j < segmentCount; ++j) {
+            // Adjacent segments share an endpoint by construction. For a closed
+            // shape the last segment is also adjacent to the first.
+            const bool adjacent = (j == i + 1) || (closed && i == 0 && j == segmentCount - 1);
+            if (adjacent) {
+                continue;
+            }
+            const PointF c = p[j];
+            const PointF d = p[(j + 1) % n];
+            if (segmentsIntersect(a, b, c, d)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// True when an edge of one closed ring crosses or runs along an edge of
+/// another. Touching at a point is neither.
+bool ringsCross(const Ring& first, const Ring& second)
+{
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        const PointF a = first[i];
+        const PointF b = first[(i + 1) % first.size()];
+        for (std::size_t j = 0; j < second.size(); ++j) {
+            const PointF c = second[j];
+            const PointF d = second[(j + 1) % second.size()];
+            if (segmentsCrossProperly(a, b, c, d) || segmentsOverlap(a, b, c, d)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+double pathLength(const Ring& points, bool closed)
+{
+    const std::size_t n = points.size();
+    const std::size_t segmentCount = closed || n == 0 ? n : n - 1;
+    double length = 0.0;
+    for (std::size_t i = 0; i < segmentCount; ++i) {
+        const PointF a = points[i];
+        const PointF b = points[(i + 1) % n];
+        length += std::hypot(b.x - a.x, b.y - a.y);
+    }
+    return length;
+}
+
+/// Shoelace, absolute so winding direction does not matter.
+double enclosedArea(const Ring& points)
+{
+    const std::size_t n = points.size();
+    double twiceSigned = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const PointF a = points[i];
+        const PointF b = points[(i + 1) % n];
+        twiceSigned += a.x * b.y - b.x * a.y;
+    }
+    return std::abs(twiceSigned) / 2.0;
 }
 
 /// The body of both measure() and measureKnown(), over an outline the caller
@@ -219,14 +320,17 @@ ShapeMetrics measure(const AnnotationGeometry& geometry, PixelSize pixelSize)
     // collinear-overlap rule, and report "self-intersecting" as the reason an
     // area is missing -- a stated reason that is false, which is worse than
     // stating none.
-    const bool crosses = shape.closed && isSelfIntersecting(shape);
+    bool crosses = shape.closed && isSelfIntersecting(shape);
+    if (const auto* region = std::get_if<RegionGeometry>(&geometry); region != nullptr && !crosses) {
+        crosses = !ringsNested(region->outer, region->holes);
+    }
     return measureOutline(shape, pixelSize, crosses);
 }
 
 ShapeMetrics measureKnown(const AnnotationGeometry& geometry, PixelSize pixelSize,
                           bool selfIntersecting)
 {
-    // outline() is the single place that turns any shape into points plus a
+    // outline() is the single place that turns any shape into rings plus a
     // closed flag, and a rectangle's outline is its normalised corners -- the
     // same box hitTest uses and paintAnnotations strokes. Measuring from it is
     // what keeps the number, the painted region and the hit-tested region in
@@ -244,25 +348,14 @@ ShapeMetrics measureOutline(const Outline& shape, PixelSize pixelSize, bool self
     ShapeMetrics metrics;
     metrics.closed = scaled.closed;
 
-    const std::size_t n = scaled.points.size();
-    if (n < 2) {
-        // A closed outline that collapsed to a single point encloses nothing,
-        // which is a well-defined zero rather than an unknown -- the same
-        // reasoning as the zero-perimeter branch below. outlineShape drops
-        // consecutive duplicates, so a polygon of coincident vertices now
-        // arrives here as one point where it used to arrive as several.
-        // An empty outline is not a shape at all and keeps no area.
-        if (scaled.closed && n == 1) {
-            metrics.area = 0.0;
-        }
+    // An empty outline is not a shape at all and keeps no area.
+    if (scaled.rings.empty() || scaled.rings[0].empty()) {
         return metrics;
     }
 
-    const std::size_t segmentCount = scaled.closed ? n : n - 1;
-    for (std::size_t i = 0; i < segmentCount; ++i) {
-        const PointF a = scaled.points[i];
-        const PointF b = scaled.points[(i + 1) % n];
-        metrics.outlineLength += std::hypot(b.x - a.x, b.y - a.y);
+    // A hole's boundary is perimeter too, as QuPath and JTS report it.
+    for (const Ring& ring : scaled.rings) {
+        metrics.outlineLength += pathLength(ring, scaled.closed);
     }
 
     if (!scaled.closed) {
@@ -274,7 +367,9 @@ ShapeMetrics measureOutline(const Outline& shape, PixelSize pixelSize, bool self
 
     if (metrics.outlineLength == 0.0) {
         // Every vertex collapsed onto one point: a stray click, or a caller
-        // passing an uncalibrated slide's zero resolution straight through. Its
+        // passing an uncalibrated slide's zero resolution straight through.
+        // outlineShape drops consecutive duplicates, so the first arrives here
+        // as a ring of one point; the second still has all of its points. Its
         // zero-length segments all overlap, so a self-intersection test says
         // yes -- but there is no missing area here to explain. A shape with no
         // perimeter encloses nothing, unambiguously, and reporting that as
@@ -288,14 +383,11 @@ ShapeMetrics measureOutline(const Outline& shape, PixelSize pixelSize, bool self
         return metrics;
     }
 
-    // Shoelace, absolute so winding direction does not matter.
-    double twiceSigned = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const PointF a = scaled.points[i];
-        const PointF b = scaled.points[(i + 1) % n];
-        twiceSigned += a.x * b.y - b.x * a.y;
+    double area = enclosedArea(scaled.rings[0]);
+    for (std::size_t i = 1; i < scaled.rings.size(); ++i) {
+        area -= enclosedArea(scaled.rings[i]);
     }
-    metrics.area = std::abs(twiceSigned) / 2.0;
+    metrics.area = area;
     return metrics;
 }
 
@@ -334,30 +426,13 @@ std::string formatArea(double value, MeasurementUnits units)
 
 bool isSelfIntersecting(const Outline& outline)
 {
-    const std::vector<PointF>& p = outline.points;
-    const std::size_t n = p.size();
-
-    // Below three points there is no pair of non-adjacent segments to cross.
-    if (n < 3) {
-        return false;
-    }
-
-    const std::size_t segmentCount = outline.closed ? n : n - 1;
-
-    for (std::size_t i = 0; i < segmentCount; ++i) {
-        const PointF a = p[i];
-        const PointF b = p[(i + 1) % n];
-        for (std::size_t j = i + 1; j < segmentCount; ++j) {
-            // Adjacent segments share an endpoint by construction. For a closed
-            // shape the last segment is also adjacent to the first.
-            const bool adjacent =
-                (j == i + 1) || (outline.closed && i == 0 && j == segmentCount - 1);
-            if (adjacent) {
-                continue;
-            }
-            const PointF c = p[j];
-            const PointF d = p[(j + 1) % n];
-            if (segmentsIntersect(a, b, c, d)) {
+    const std::vector<Ring>& rings = outline.rings;
+    for (std::size_t i = 0; i < rings.size(); ++i) {
+        if (ringCrossesItself(rings[i], outline.closed)) {
+            return true;
+        }
+        for (std::size_t j = i + 1; j < rings.size(); ++j) {
+            if (ringsCross(rings[i], rings[j])) {
                 return true;
             }
         }

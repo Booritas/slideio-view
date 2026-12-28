@@ -3,6 +3,7 @@
 #include "slideio/viewer/core/AnnotationGeometry.h"
 
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -132,15 +133,15 @@ TEST_CASE("outline of a rectangle is four corners, closed", "[core][AnnotationGe
 {
     const Outline shape = outline(rect(10.0, 20.0, 110.0, 70.0));
     REQUIRE(shape.closed);
-    REQUIRE(shape.points.size() == 4);
-    REQUIRE(shape.points[0].x == 10.0);
-    REQUIRE(shape.points[0].y == 20.0);
-    REQUIRE(shape.points[1].x == 110.0);
-    REQUIRE(shape.points[1].y == 20.0);
-    REQUIRE(shape.points[2].x == 110.0);
-    REQUIRE(shape.points[2].y == 70.0);
-    REQUIRE(shape.points[3].x == 10.0);
-    REQUIRE(shape.points[3].y == 70.0);
+    REQUIRE(shape.rings[0].size() == 4);
+    REQUIRE(shape.rings[0][0].x == 10.0);
+    REQUIRE(shape.rings[0][0].y == 20.0);
+    REQUIRE(shape.rings[0][1].x == 110.0);
+    REQUIRE(shape.rings[0][1].y == 20.0);
+    REQUIRE(shape.rings[0][2].x == 110.0);
+    REQUIRE(shape.rings[0][2].y == 70.0);
+    REQUIRE(shape.rings[0][3].x == 10.0);
+    REQUIRE(shape.rings[0][3].y == 70.0);
 }
 
 // An inverted drag is normalised by boundingBox; the outline must agree with
@@ -148,10 +149,10 @@ TEST_CASE("outline of a rectangle is four corners, closed", "[core][AnnotationGe
 TEST_CASE("outline normalises an inverted rectangle", "[core][AnnotationGeometry]")
 {
     const Outline shape = outline(rect(110.0, 70.0, 10.0, 20.0));
-    REQUIRE(shape.points[0].x == 10.0);
-    REQUIRE(shape.points[0].y == 20.0);
-    REQUIRE(shape.points[2].x == 110.0);
-    REQUIRE(shape.points[2].y == 70.0);
+    REQUIRE(shape.rings[0][0].x == 10.0);
+    REQUIRE(shape.rings[0][0].y == 20.0);
+    REQUIRE(shape.rings[0][2].x == 110.0);
+    REQUIRE(shape.rings[0][2].y == 70.0);
 }
 
 TEST_CASE("translated moves a rectangle without resizing it", "[core][AnnotationGeometry]")
@@ -305,9 +306,9 @@ TEST_CASE("outline of a polygon is its vertices", "[core][AnnotationGeometry]")
     const Outline shape = outline(polygon({PointF{1.0, 2.0}, PointF{3.0, 4.0},
                                            PointF{5.0, 6.0}}));
     REQUIRE(shape.closed);
-    REQUIRE(shape.points.size() == 3);
-    REQUIRE(shape.points[1].x == 3.0);
-    REQUIRE(shape.points[1].y == 4.0);
+    REQUIRE(shape.rings[0].size() == 3);
+    REQUIRE(shape.rings[0][1].x == 3.0);
+    REQUIRE(shape.rings[0][1].y == 4.0);
 }
 
 TEST_CASE("outline of a polyline is open", "[core][AnnotationGeometry]")
@@ -344,7 +345,7 @@ TEST_CASE("an ellipse outline has the fixed vertex count and is closed",
           "[core][AnnotationGeometry]")
 {
     const Outline shape = outline(ellipseGeom(0.0, 0.0, 100.0, 50.0));
-    REQUIRE(shape.points.size() == kEllipseOutlineVertices);
+    REQUIRE(shape.rings[0].size() == kEllipseOutlineVertices);
     REQUIRE(shape.closed);
 }
 
@@ -354,8 +355,8 @@ TEST_CASE("an ellipse outline has the fixed vertex count and is closed",
 TEST_CASE("an ellipse outline starts at the rightmost point", "[core][AnnotationGeometry]")
 {
     const Outline shape = outline(ellipseGeom(0.0, 0.0, 100.0, 50.0));
-    REQUIRE(std::abs(shape.points.front().x - 100.0) < 1e-9);
-    REQUIRE(std::abs(shape.points.front().y - 25.0) < 1e-9);
+    REQUIRE(std::abs(shape.rings[0].front().x - 100.0) < 1e-9);
+    REQUIRE(std::abs(shape.rings[0].front().y - 25.0) < 1e-9);
 }
 
 // Every vertex lies ON the curve. The polygon is inscribed, which is what makes
@@ -368,7 +369,7 @@ TEST_CASE("every ellipse outline vertex satisfies the ellipse equation",
     const double cy = 45.0;
     const double a = 50.0;
     const double b = 25.0;
-    for (const PointF& point : shape.points) {
+    for (const PointF& point : shape.rings[0]) {
         const double nx = (point.x - cx) / a;
         const double ny = (point.y - cy) / b;
         REQUIRE(std::abs(nx * nx + ny * ny - 1.0) < 1e-9);
@@ -390,10 +391,10 @@ TEST_CASE("an inverted ellipse has the same outline as the normalised one",
 {
     const Outline normal = outline(ellipseGeom(10.0, 20.0, 110.0, 70.0));
     const Outline inverted = outline(ellipseGeom(110.0, 70.0, 10.0, 20.0));
-    REQUIRE(normal.points.size() == inverted.points.size());
-    for (std::size_t i = 0; i < normal.points.size(); ++i) {
-        REQUIRE(std::abs(normal.points[i].x - inverted.points[i].x) < 1e-9);
-        REQUIRE(std::abs(normal.points[i].y - inverted.points[i].y) < 1e-9);
+    REQUIRE(normal.rings[0].size() == inverted.rings[0].size());
+    for (std::size_t i = 0; i < normal.rings[0].size(); ++i) {
+        REQUIRE(std::abs(normal.rings[0][i].x - inverted.rings[0][i].x) < 1e-9);
+        REQUIRE(std::abs(normal.rings[0][i].y - inverted.rings[0][i].y) < 1e-9);
     }
 }
 
@@ -532,9 +533,9 @@ TEST_CASE("typeOf names the two new shapes", "[core][AnnotationGeometry]")
 TEST_CASE("a point's outline is one open point", "[core][AnnotationGeometry]")
 {
     const Outline shape = outline(pointGeom(7.0, 9.0));
-    REQUIRE(shape.points.size() == 1);
-    REQUIRE(shape.points[0].x == 7.0);
-    REQUIRE(shape.points[0].y == 9.0);
+    REQUIRE(shape.rings[0].size() == 1);
+    REQUIRE(shape.rings[0][0].x == 7.0);
+    REQUIRE(shape.rings[0][0].y == 9.0);
     REQUIRE_FALSE(shape.closed);
 }
 
@@ -544,11 +545,11 @@ TEST_CASE("an arrow's outline is tail then head, open",
           "[core][AnnotationGeometry]")
 {
     const Outline shape = outline(arrowGeom(10.0, 20.0, 90.0, 60.0));
-    REQUIRE(shape.points.size() == 2);
-    REQUIRE(shape.points[0].x == 10.0);
-    REQUIRE(shape.points[0].y == 20.0);
-    REQUIRE(shape.points[1].x == 90.0);
-    REQUIRE(shape.points[1].y == 60.0);
+    REQUIRE(shape.rings[0].size() == 2);
+    REQUIRE(shape.rings[0][0].x == 10.0);
+    REQUIRE(shape.rings[0][0].y == 20.0);
+    REQUIRE(shape.rings[0][1].x == 90.0);
+    REQUIRE(shape.rings[0][1].y == 60.0);
     REQUIRE_FALSE(shape.closed);
 }
 
@@ -590,9 +591,9 @@ TEST_CASE("a text is a point of anchor with no extent", "[core][AnnotationGeomet
     REQUIRE(typeOf(text) == AnnotationType::Text);
 
     const Outline shape = outline(text);
-    REQUIRE(shape.points.size() == 1);
-    CHECK(shape.points[0].x == 5.0);
-    CHECK(shape.points[0].y == 6.0);
+    REQUIRE(shape.rings[0].size() == 1);
+    CHECK(shape.rings[0][0].x == 5.0);
+    CHECK(shape.rings[0][0].y == 6.0);
     CHECK_FALSE(shape.closed);
 
     const RectF box = boundingBox(text);
@@ -616,9 +617,9 @@ TEST_CASE("a ruler is its two points, kept in the order drawn", "[core][Annotati
     const AnnotationGeometry ruler = RulerGeometry{PointF{90.0, 60.0}, PointF{10.0, 20.0}};
     REQUIRE(typeOf(ruler) == AnnotationType::Ruler);
     const Outline shape = outline(ruler);
-    REQUIRE(shape.points.size() == 2);
-    CHECK(shape.points[0].x == 90.0);
-    CHECK(shape.points[1].x == 10.0);
+    REQUIRE(shape.rings[0].size() == 2);
+    CHECK(shape.rings[0][0].x == 90.0);
+    CHECK(shape.rings[0][1].x == 10.0);
     CHECK_FALSE(shape.closed);
     CHECK_FALSE(hasWellDefinedArea(ruler));
     CHECK(hitTest(ruler, PointF{50.0, 40.0}, 1.0));
@@ -635,10 +636,10 @@ TEST_CASE("an angle is first, vertex, second, as an open path", "[core][Annotati
     const AnnotationGeometry angle = AngleGeometry{PointF{10.0, 0.0}, PointF{0.0, 0.0}, PointF{0.0, 10.0}};
     REQUIRE(typeOf(angle) == AnnotationType::Angle);
     const Outline shape = outline(angle);
-    REQUIRE(shape.points.size() == 3);
-    CHECK(shape.points[0].x == 10.0);
-    CHECK(shape.points[1].x == 0.0);
-    CHECK(shape.points[2].y == 10.0);
+    REQUIRE(shape.rings[0].size() == 3);
+    CHECK(shape.rings[0][0].x == 10.0);
+    CHECK(shape.rings[0][1].x == 0.0);
+    CHECK(shape.rings[0][2].y == 10.0);
     CHECK_FALSE(shape.closed);
     CHECK_FALSE(hasWellDefinedArea(angle));
     CHECK(hitTest(angle, PointF{5.0, 0.5}, 1.0));
@@ -650,4 +651,144 @@ TEST_CASE("an angle is first, vertex, second, as an open path", "[core][Annotati
     CHECK(std::get<AngleGeometry>(moved).first.x == 11.0);
     CHECK(std::get<AngleGeometry>(moved).vertex.x == 1.0);
     CHECK(std::get<AngleGeometry>(moved).second.y == 11.0);
+}
+
+namespace
+{
+
+/// A square ring, counter-clockwise, from its lowest corner.
+Ring square(double x0, double y0, double side)
+{
+    return Ring{PointF{x0, y0}, PointF{x0 + side, y0}, PointF{x0 + side, y0 + side}, PointF{x0, y0 + side}};
+}
+
+/// A 10 x 10 square with a 2 x 2 hole in its middle.
+RegionGeometry holed()
+{
+    return RegionGeometry{square(0.0, 0.0, 10.0), {square(4.0, 4.0, 2.0)}};
+}
+
+} // namespace
+
+TEST_CASE("a region's hit test is even-odd over its rings", "[core][AnnotationGeometry][Region]")
+{
+    const AnnotationGeometry region = holed();
+    CHECK(hitTest(region, PointF{1.0, 1.0}, 0.0));
+    CHECK_FALSE(hitTest(region, PointF{5.0, 5.0}, 0.0));  // in the hole
+    CHECK(hitTest(region, PointF{4.0, 5.0}, 0.0));        // on the hole's edge
+    CHECK(hitTest(region, PointF{5.0, 5.0}, 1.0));        // within reach of the hole's edge
+    CHECK_FALSE(hitTest(region, PointF{12.0, 5.0}, 1.0)); // outside altogether
+}
+
+TEST_CASE("hitTestOuter ignores holes", "[core][AnnotationGeometry][Region]")
+{
+    CHECK(hitTestOuter(holed(), PointF{5.0, 5.0}, 0.0));
+    CHECK_FALSE(hitTestOuter(holed(), PointF{12.0, 5.0}, 1.0));
+
+    const AnnotationGeometry polygon = PolygonGeometry{square(0.0, 0.0, 10.0), true};
+    for (const PointF point : {PointF{5.0, 5.0}, PointF{10.5, 5.0}, PointF{20.0, 5.0}}) {
+        CHECK(hitTestOuter(polygon, point, 1.0) == hitTest(polygon, point, 1.0));
+    }
+}
+
+TEST_CASE("a region's bounding box, outline and translation cover every ring", "[core][AnnotationGeometry][Region]")
+{
+    const AnnotationGeometry region = holed();
+    const RectF box = boundingBox(region);
+    CHECK(box.x == 0.0);
+    CHECK(box.y == 0.0);
+    CHECK(box.width == 10.0);
+    CHECK(box.height == 10.0);
+
+    const Outline shape = outline(region);
+    REQUIRE(shape.rings.size() == 2);
+    CHECK(shape.closed);
+
+    const AnnotationGeometry moved = translated(region, 1.0, 2.0);
+    REQUIRE(std::holds_alternative<RegionGeometry>(moved));
+    const RegionGeometry& movedRegion = std::get<RegionGeometry>(moved);
+    CHECK(movedRegion.outer[0].x == 1.0);
+    CHECK(movedRegion.outer[0].y == 2.0);
+    REQUIRE(movedRegion.holes.size() == 1);
+    CHECK(movedRegion.holes[0][0].x == 5.0);
+    CHECK(movedRegion.holes[0][0].y == 6.0);
+}
+
+TEST_CASE("a region has no well-defined area by type", "[core][AnnotationGeometry][Region]")
+{
+    CHECK_FALSE(hasWellDefinedArea(holed()));
+    CHECK(typeOf(holed()) == AnnotationType::Region);
+}
+
+TEST_CASE("normalizedRegion stores a hole-free ring set as a polygon", "[core][AnnotationGeometry][Region]")
+{
+    const AnnotationGeometry plain = normalizedRegion(square(0.0, 0.0, 10.0), {});
+    REQUIRE(std::holds_alternative<PolygonGeometry>(plain));
+    CHECK(std::get<PolygonGeometry>(plain).closed);
+    CHECK(std::get<PolygonGeometry>(plain).vertices.size() == 4);
+
+    const AnnotationGeometry region = normalizedRegion(square(0.0, 0.0, 10.0), {square(4.0, 4.0, 2.0)});
+    REQUIRE(std::holds_alternative<RegionGeometry>(region));
+    CHECK(std::get<RegionGeometry>(region).holes.size() == 1);
+}
+
+TEST_CASE("ringSetOf answers for a closed polygon and a region only", "[core][AnnotationGeometry][Region]")
+{
+    const std::optional<RingSet> polygon = ringSetOf(PolygonGeometry{square(0.0, 0.0, 10.0), true});
+    REQUIRE(polygon.has_value());
+    CHECK(polygon->outer.size() == 4);
+    CHECK(polygon->holes.empty());
+
+    const std::optional<RingSet> region = ringSetOf(holed());
+    REQUIRE(region.has_value());
+    CHECK(region->outer.size() == 4);
+    CHECK(region->holes.size() == 1);
+
+    CHECK_FALSE(ringSetOf(PolygonGeometry{square(0.0, 0.0, 10.0), false}).has_value());
+    CHECK_FALSE(ringSetOf(ellipseGeom(0.0, 0.0, 10.0, 5.0)).has_value());
+    CHECK_FALSE(ringSetOf(pointGeom(1.0, 2.0)).has_value());
+}
+
+TEST_CASE("sameRingSet is exact and order-sensitive", "[core][AnnotationGeometry][Region]")
+{
+    const RingSet base{square(0.0, 0.0, 10.0), {square(1.0, 1.0, 1.0), square(7.0, 7.0, 2.0)}};
+    CHECK(sameRingSet(base, base));
+
+    RingSet nudged = base;
+    nudged.holes[1][2].x += 1e-9;
+    CHECK_FALSE(sameRingSet(base, nudged));
+
+    RingSet swapped = base;
+    std::swap(swapped.holes[0], swapped.holes[1]);
+    CHECK_FALSE(sameRingSet(base, swapped));
+
+    CHECK_FALSE(sameRingSet(base, RingSet{base.outer, {base.holes[0]}}));
+}
+
+TEST_CASE("ringsNested decides by the first vertex off the boundary", "[core][AnnotationGeometry][Region]")
+{
+    const Ring outer = square(0.0, 0.0, 10.0);
+    CHECK(ringsNested(outer, {}));
+    CHECK(ringsNested(outer, {square(4.0, 4.0, 2.0)}));
+    CHECK(ringsNested(outer, {square(1.0, 1.0, 1.0), square(7.0, 7.0, 2.0)}));
+    CHECK_FALSE(ringsNested(outer, {square(20.0, 20.0, 2.0)}));
+
+    // One hole inside another, whichever is listed first.
+    CHECK_FALSE(ringsNested(outer, {square(2.0, 2.0, 6.0), square(4.0, 4.0, 2.0)}));
+    CHECK_FALSE(ringsNested(outer, {square(4.0, 4.0, 2.0), square(2.0, 2.0, 6.0)}));
+
+    // The first vertex is on the outer's left edge and says nothing.
+    CHECK(ringsNested(outer, {Ring{PointF{0.0, 5.0}, PointF{2.0, 5.0}, PointF{2.0, 7.0}, PointF{0.0, 7.0}}}));
+    // Every vertex on the boundary: degenerate.
+    CHECK_FALSE(ringsNested(outer, {Ring{PointF{0.0, 5.0}, PointF{5.0, 0.0}, PointF{10.0, 5.0}, PointF{5.0, 10.0}}}));
+}
+
+TEST_CASE("outline drops consecutive duplicates in every ring", "[core][AnnotationGeometry][Region]")
+{
+    RegionGeometry region = holed();
+    region.holes[0].insert(region.holes[0].begin() + 1, region.holes[0][1]);
+    REQUIRE(region.holes[0].size() == 5);
+    const Outline shape = outline(region);
+    REQUIRE(shape.rings.size() == 2);
+    CHECK(shape.rings[1].size() == 4);
 }

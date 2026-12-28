@@ -70,6 +70,7 @@ TEST_CASE("each shape maps to its GeoJSON geometry", "[core][GeoJson]")
     const json polygon =
         onlyGeometry(PolygonGeometry{{PointF{0, 0}, PointF{10, 0}, PointF{10, 10}}, true});
     REQUIRE(polygon.at("type") == "Polygon");
+    REQUIRE(polygon.at("coordinates").size() == 1);
     REQUIRE(polygon.at("coordinates").at(0).size() == 4);
 
     const json polyline =
@@ -427,4 +428,28 @@ TEST_CASE("each feature names its layer", "[core][GeoJson]")
         json::parse(annotationsToGeoJson({teaching, plain}, withLayers, at(1792576800LL)).text);
     CHECK(collection.at("features").at(0).at("properties").at("slideio").at("layer") == "Teaching");
     CHECK(collection.at("features").at(1).at("properties").at("slideio").at("layer") == "Diagnostic");
+}
+
+TEST_CASE("a region is written as a Polygon with interior rings", "[core][GeoJson][Region]")
+{
+    const RegionGeometry region{{PointF{0, 0}, PointF{10, 0}, PointF{10, 10}, PointF{0, 10}},
+                                {{PointF{4, 4}, PointF{6, 4}, PointF{6, 6}, PointF{4, 6}}}};
+    const json feature = exportAndParse({Annotation("r1", region)}).at("features").at(0);
+    const json& geometry = feature.at("geometry");
+    REQUIRE(geometry.at("type") == "Polygon");
+    const json& coordinates = geometry.at("coordinates");
+    REQUIRE(coordinates.size() == 2);
+    CHECK(coordinates[0].size() == 5);
+    CHECK(coordinates[0].front() == coordinates[0].back());
+    CHECK(coordinates[1].size() == 5);
+    CHECK(coordinates[1].front() == position(4, 4));
+    CHECK(coordinates[1].front() == coordinates[1].back());
+    CHECK(feature.at("properties").at("slideio").at("type") == "region");
+}
+
+TEST_CASE("a hole that is not finite refuses the export", "[core][GeoJson][Region]")
+{
+    const RegionGeometry region{{PointF{0, 0}, PointF{10, 0}, PointF{10, 10}},
+                                {{PointF{4, 4}, PointF{std::nan(""), 4}, PointF{6, 6}}}};
+    CHECK_FALSE(annotationsToGeoJson({Annotation("r1", region)}, context(), at(1792576800LL)).error.empty());
 }

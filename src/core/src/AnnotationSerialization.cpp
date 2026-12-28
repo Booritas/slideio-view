@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -38,6 +39,7 @@ constexpr const char* kArrowTypeName = "arrow";
 constexpr const char* kTextTypeName = "text";
 constexpr const char* kRulerTypeName = "ruler";
 constexpr const char* kAngleTypeName = "angle";
+constexpr const char* kRegionTypeName = "region";
 
 bool isFinitePoint(const PointF& point)
 {
@@ -86,21 +88,26 @@ bool isRepresentableShape(const AngleGeometry& angle)
     return isFinitePoint(angle.first) && isFinitePoint(angle.vertex) && isFinitePoint(angle.second);
 }
 
+/// The same minimums the parser enforces. Refusing to write a shape we would
+/// refuse to read is what keeps every file this application produces loadable
+/// by it.
+bool isRepresentablePath(const std::vector<PointF>& vertices, std::size_t minimum)
+{
+    return vertices.size() >= minimum && std::all_of(vertices.begin(), vertices.end(), isFinitePoint);
+}
+
 bool isRepresentableShape(const PolygonGeometry& poly)
 {
-    // The same minimums the parser enforces. Refusing to write a shape we
-    // would refuse to read is what keeps every file this application produces
-    // loadable by it.
-    const std::size_t minimum = poly.closed ? kMinPolygonVertices : kMinPolylineVertices;
-    if (poly.vertices.size() < minimum) {
-        return false;
-    }
-    for (const PointF& vertex : poly.vertices) {
-        if (!isFinitePoint(vertex)) {
-            return false;
-        }
-    }
-    return true;
+    return isRepresentablePath(poly.vertices, poly.closed ? kMinPolygonVertices : kMinPolylineVertices);
+}
+
+// Nesting is not checked, as self-intersection is not for a polygon: measure()
+// withholds the area of a region whose rings are not nested.
+bool isRepresentableShape(const RegionGeometry& region)
+{
+    return isRepresentablePath(region.outer, kMinPolygonVertices) && !region.holes.empty()
+        && std::all_of(region.holes.begin(), region.holes.end(),
+                       [](const Ring& hole) { return isRepresentablePath(hole, kMinPolygonVertices); });
 }
 
 bool isRepresentable(const AnnotationGeometry& geometry)
@@ -217,15 +224,33 @@ const char* polygonTypeName(const PolygonGeometry& poly)
     return poly.closed ? kPolygonTypeName : kPolylineTypeName;
 }
 
-json shapeToJson(const PolygonGeometry& poly)
+json verticesToJson(const std::vector<PointF>& points)
 {
     json vertices = json::array();
-    for (const PointF& vertex : poly.vertices) {
+    for (const PointF& vertex : points) {
         vertices.push_back(pointToJson(vertex));
     }
+    return vertices;
+}
+
+json shapeToJson(const PolygonGeometry& poly)
+{
     return json{
         {"type", polygonTypeName(poly)},
-        {"vertices", std::move(vertices)},
+        {"vertices", verticesToJson(poly.vertices)},
+    };
+}
+
+json shapeToJson(const RegionGeometry& region)
+{
+    json holes = json::array();
+    for (const Ring& hole : region.holes) {
+        holes.push_back(verticesToJson(hole));
+    }
+    return json{
+        {"type", kRegionTypeName},
+        {"outer", verticesToJson(region.outer)},
+        {"holes", std::move(holes)},
     };
 }
 
@@ -257,6 +282,8 @@ const char* geometryTypeName(const AnnotationGeometry& geometry)
             return kRulerTypeName;
         } else if constexpr (std::is_same_v<Shape, AngleGeometry>) {
             return kAngleTypeName;
+        } else if constexpr (std::is_same_v<Shape, RegionGeometry>) {
+            return kRegionTypeName;
         } else {
             static_assert(sizeof(Shape) == 0, "A new geometry alternative needs its own type name here.");
         }
@@ -612,36 +639,83 @@ bool readAngle(const json& value, AnnotationGeometry& out, std::string& problem)
     return true;
 }
 
-bool readPolygon(const json& value, bool closed, AnnotationGeometry& out, std::string& problem)
+/// `parent`'s member `key`, or null when it has none, which every reader below
+/// refuses as "not an array". A reference: a traced outline is large.
+const json& memberOrNull(const json& parent, const char* key)
 {
-    if (!value.contains("vertices") || !value.at("vertices").is_array()) {
-        problem = "geometry.vertices is not an array";
+    static const json kNull;
+    const auto found = parent.find(key);
+    return found != parent.end() ? *found : kNull;
+}
+
+/// Reads an array of at least `minimum` points. `name` is how a problem names
+/// the array to the user.
+bool readVertices(const json& value, const std::string& name, std::size_t minimum, std::vector<PointF>& out,
+                  std::string& problem)
+{
+    if (!value.is_array()) {
+        problem = name + " is not an array";
         return false;
     }
 
-    PolygonGeometry poly;
-    poly.closed = closed;
-    poly.vertices.reserve(value.at("vertices").size());
-    for (const json& entry : value.at("vertices")) {
+    out.reserve(value.size());
+    for (const json& entry : value) {
         PointF vertex;
         if (!readPoint(entry, vertex)) {
-            problem = "geometry.vertices contains something that is not a finite point";
+            problem = name + " contains something that is not a finite point";
             return false;
         }
-        poly.vertices.push_back(vertex);
+        out.push_back(vertex);
     }
 
     // No maximum. A dense freehand trace is legitimate data, and a cap here
     // would reject a clinician's outline for being careful; density is the
     // drawing tool's business. By the time this runs the array has already
     // been parsed and allocated, so a cap would not be a defence anyway.
+    if (out.size() < minimum) {
+        problem = name + " has fewer than " + std::to_string(minimum) + " points";
+        return false;
+    }
+    return true;
+}
+
+bool readPolygon(const json& value, bool closed, AnnotationGeometry& out, std::string& problem)
+{
+    PolygonGeometry poly;
+    poly.closed = closed;
     const std::size_t minimum = closed ? kMinPolygonVertices : kMinPolylineVertices;
-    if (poly.vertices.size() < minimum) {
-        problem = "geometry.vertices has fewer than " + std::to_string(minimum) + " points";
+    if (!readVertices(memberOrNull(value, "vertices"), "geometry.vertices", minimum, poly.vertices, problem)) {
+        return false;
+    }
+    out = std::move(poly);
+    return true;
+}
+
+bool readRegion(const json& value, AnnotationGeometry& out, std::string& problem)
+{
+    RegionGeometry region;
+    if (!readVertices(memberOrNull(value, "outer"), "geometry.outer", kMinPolygonVertices, region.outer, problem)) {
         return false;
     }
 
-    out = std::move(poly);
+    const json& holes = memberOrNull(value, "holes");
+    if (!holes.is_array()) {
+        problem = "geometry.holes is not an array";
+        return false;
+    }
+    if (holes.empty()) {
+        problem = "geometry.holes is empty -- a region without holes is a polygon";
+        return false;
+    }
+    for (std::size_t i = 0; i < holes.size(); ++i) {
+        Ring hole;
+        if (!readVertices(holes[i], "geometry.holes[" + std::to_string(i) + "]", kMinPolygonVertices, hole,
+                          problem)) {
+            return false;
+        }
+        region.holes.push_back(std::move(hole));
+    }
+    out = std::move(region);
     return true;
 }
 
@@ -681,6 +755,9 @@ bool readGeometry(const json& value, AnnotationGeometry& out, std::string& probl
     }
     if (type == kAngleTypeName) {
         return readAngle(value, out, problem);
+    }
+    if (type == kRegionTypeName) {
+        return readRegion(value, out, problem);
     }
 
     // Naming the version is the whole value of this message: schemaVersion

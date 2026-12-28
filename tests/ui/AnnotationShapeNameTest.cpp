@@ -15,6 +15,10 @@ core::Annotation annotationWith(core::AnnotationGeometry geometry)
     return core::Annotation("id-1", std::move(geometry));
 }
 
+const core::RegionGeometry kRegion{
+    {core::PointF{0.0, 0.0}, core::PointF{9.0, 0.0}, core::PointF{9.0, 9.0}},
+    {{core::PointF{5.0, 2.0}, core::PointF{7.0, 2.0}, core::PointF{7.0, 4.0}}}};
+
 } // namespace
 
 // shapeName dispatches over the variant and so cannot be forgotten silently.
@@ -30,6 +34,7 @@ TEST_CASE("every geometry type has a user-visible name", "[ui][AnnotationShapeNa
     REQUIRE(shapeName(annotationWith(
                 core::ArrowGeometry{core::PointF{0.0, 0.0}, core::PointF{1.0, 1.0}}))
             == QStringLiteral("Arrow"));
+    REQUIRE(shapeName(annotationWith(kRegion)) == QStringLiteral("Region"));
 }
 
 TEST_CASE("shapeTypeName answers for the point and arrow types",
@@ -54,6 +59,10 @@ TEST_CASE("shapeName and shapeTypeName agree", "[ui][AnnotationShapeName]")
     const core::Annotation arrow = annotationWith(
         core::ArrowGeometry{core::PointF{0.0, 0.0}, core::PointF{1.0, 1.0}});
     REQUIRE(shapeName(arrow) == shapeTypeName(arrow.type()));
+
+    const core::Annotation region = annotationWith(kRegion);
+    REQUIRE(region.type() == core::AnnotationType::Region);
+    REQUIRE(shapeName(region) == shapeTypeName(core::AnnotationType::Region));
 }
 
 TEST_CASE("a text is called Text", "[ui][AnnotationShapeName]")
