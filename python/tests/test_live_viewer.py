@@ -1,4 +1,4 @@
-"""End-to-end checks against an installed viewer, one per manual check AU1-AU9.
+r"""End-to-end checks against an installed viewer, one per manual check AU1-AU9.
 
 They run in a viewer window of their own, never in one that is already open, and
 read what to open from the environment:
@@ -10,8 +10,11 @@ read what to open from the environment:
 - ``SLIDEIO_VIEWER_TEST_WORKSPACE``: a processor workspace made from the test slide
 - ``SLIDEIO_VIEWER_TEST_SLOW_SLIDE``: a slide that takes seconds to open
 
-The viewer uses the settings and annotation folder of the user who runs them, so
-the slides opened here also enter that user's Recent Files.
+The viewer uses the settings and annotation folder of the user who runs them. The
+slides opened here push older entries out of that user's Recent Files, and AU8 and
+AU9 write the test slide's layer and results settings before putting them back.
+Back the viewer's settings up first (on Windows
+``reg export "HKCU\Software\SlideIO" backup.reg``) if they matter.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ COMMANDS = {
 NAVIGATE_MARGIN = 0.05  # view.navigate's default
 OPEN_TIMEOUT = 180.0
 START_TIMEOUT = 30.0
+REPLY_ALLOWANCE = 0.1  # how long a reply may be on its way
 
 
 def _required(variable: str) -> str:
@@ -91,7 +95,11 @@ def viewer_pid() -> Iterator[int]:
     finally:
         # A hard kill on Windows, so the instance file stays until a viewer next starts.
         process.terminate()
-        process.wait(10)
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 @pytest.fixture(scope="module")
@@ -172,22 +180,37 @@ def test_au4_snapshot_shows_the_requested_rect(viewer: ViewerClient, test_slide:
     assert meta["scale"] == pytest.approx(meta["width"] / meta["rect"]["width"])
 
 
-def test_au5_incomplete_snapshot_is_a_timeout(
-    viewer: ViewerClient, test_slide: dict[str, Any], record_property: Any
-) -> None:
-    viewer.call("view.fit")
+def _snapshot_without_waiting(viewer: ViewerClient) -> str:
+    """Checks a snapshot taken after 1 ms and says how it ended: ``Timeout`` or ``complete``."""
     try:
         _, meta = viewer.snapshot(waitMs=1)
     except ViewerError as error:
         assert error.name == "Timeout"
         assert error.data["width"] > 0
         assert error.data["complete"] is False
-        outcome = "Timeout"
-    else:
-        assert meta["complete"] is True
-        outcome = "complete"
+        return "Timeout"
+    assert meta["complete"] is True
+    return "complete"
+
+
+def test_au5_fitted_snapshot_is_complete_or_a_timeout(
+    viewer: ViewerClient, test_slide: dict[str, Any], record_property: Any
+) -> None:
+    viewer.call("view.fit")
+    outcome = _snapshot_without_waiting(viewer)
     record_property("au5_outcome", outcome)
     print(f"AU5 outcome: {outcome}")
+
+
+def test_au5_unloaded_region_is_a_timeout(viewer: ViewerClient, record_property: Any) -> None:
+    path = _required("SLIDEIO_VIEWER_TEST_SLOW_SLIDE")
+    slide = viewer.call("slide.open", path=path, timeout=OPEN_TIMEOUT)
+    rect = {"x": slide["width"] / 2 - 2000, "y": slide["height"] / 2 - 1500, "width": 4000, "height": 3000}
+    viewer.call("view.navigate", rect=rect)
+    outcome = _snapshot_without_waiting(viewer)
+    record_property("au5_outcome", outcome)
+    note = "" if outcome == "Timeout" else " (the region loaded too fast to reach the timeout)"
+    print(f"AU5 slow slide outcome: {outcome}{note}")
 
 
 def test_au6_channel_can_be_hidden(viewer: ViewerClient, fluorescence_slide: dict[str, Any]) -> None:
@@ -238,11 +261,16 @@ def test_au8_layer_can_be_hidden(viewer: ViewerClient, test_slide: dict[str, Any
 
 @pytest.fixture
 def results_put_back(viewer: ViewerClient, test_slide: dict[str, Any]) -> Iterator[None]:
-    """Attaches again the results the user had on the test slide, which results.close forgets."""
+    """Leaves the test slide with the results the user had on it, or with none.
+
+    results.close forgets an attachment, and results.open remembers one.
+    """
     attached = viewer.call("viewer.state")["results"]["attached"]
     before = viewer.call("results.describe") if attached else None
     yield
     if before is None:
+        if viewer.call("viewer.state")["results"]["attached"]:
+            viewer.call("results.close")
         return
     after = viewer.call("results.open", workspace=before["workspace"], attachAnyway=True)
     views = {layer["name"]: layer["view"] for layer in after["layers"]}
@@ -276,8 +304,10 @@ def test_open_is_refused_while_another_open_runs(viewer: ViewerClient, viewer_pi
             outcome["slide"] = viewer.call("slide.open", path=slow_path, timeout=OPEN_TIMEOUT)
         except Exception as error:  # noqa: BLE001 - reported by the main thread
             outcome["error"] = error
+        outcome["finished"] = time.monotonic()
 
     refusal: ViewerError | None = None
+    sent: float | None = None  # when the second open was sent; None while the first was never seen loading
     with connect(instance=viewer_pid) as second:
         second.call("slide.close")
         opening = threading.Thread(target=open_slow_slide)
@@ -288,6 +318,7 @@ def test_open_is_refused_while_another_open_runs(viewer: ViewerClient, viewer_pi
                 assert time.monotonic() < deadline, "the slow open did not start"
                 time.sleep(0.01)
             if loading:
+                sent = time.monotonic()
                 try:
                     second.call("slide.open", path=slide_path, timeout=OPEN_TIMEOUT)
                 except ViewerError as error:
@@ -295,6 +326,8 @@ def test_open_is_refused_while_another_open_runs(viewer: ViewerClient, viewer_pi
         finally:
             opening.join()
 
+    if refusal is None and sent is not None and outcome["finished"] > sent + REPLY_ALLOWANCE:
+        pytest.fail("the second open was accepted while the first was running")
     assert "error" not in outcome, f"the slow open failed: {outcome['error']}"
     assert outcome["slide"]["width"] > 0
     if refusal is None:
