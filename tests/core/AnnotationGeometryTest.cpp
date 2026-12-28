@@ -832,6 +832,41 @@ TEST_CASE("a hole inscribed in another is not nested, holes that touch are", "[c
     CHECK(ringsNested(outer, {square(2.0, 2.0, 2.0), square(4.0, 4.0, 2.0)}));
 }
 
+// Rings with a box of no width or no height, and boxes that share only a line: the cases where a box test that used
+// the wrong comparison would skip a hole it must look at, or refuse one it must not.
+TEST_CASE("ringsNested answers for holes whose boxes are lines or meet in one", "[core][AnnotationGeometry][Region]")
+{
+    const Ring outer = square(0.0, 0.0, 10.0);
+    const auto line = [](double x) { return Ring{PointF{x, 4.0}, PointF{x, 5.0}, PointF{x, 6.0}}; };
+    CHECK(ringsNested(outer, {line(5.0)}));
+    CHECK_FALSE(ringsNested(outer, {line(12.0)}));
+    // On the outer ring's edge, with no vertex inside it.
+    CHECK_FALSE(ringsNested(outer, {line(10.0)}));
+
+    // Inside another hole, and on its edge, whichever is listed first.
+    const Ring block = square(3.0, 3.0, 4.0);
+    CHECK_FALSE(ringsNested(outer, {block, line(5.0)}));
+    CHECK_FALSE(ringsNested(outer, {line(5.0), block}));
+    CHECK(ringsNested(outer, {block, line(7.0)}));
+    CHECK(ringsNested(outer, {line(7.0), block}));
+
+    // Two holes side by side along a whole edge, across and up.
+    CHECK(ringsNested(outer, {square(2.0, 2.0, 2.0), square(4.0, 2.0, 2.0)}));
+    CHECK(ringsNested(outer, {square(2.0, 4.0, 2.0), square(2.0, 2.0, 2.0)}));
+}
+
+TEST_CASE("a path is hit up to the tolerance outside its box", "[core][AnnotationGeometry]")
+{
+    const PolygonGeometry path{{PointF{0.0, 0.0}, PointF{10.0, 0.0}, PointF{10.0, 10.0}}, false};
+    CHECK(hitTest(path, PointF{5.0, -2.0}, 2.0));
+    CHECK(hitTest(path, PointF{12.0, 5.0}, 2.0));
+    CHECK(hitTest(path, PointF{-2.0, 0.0}, 2.0));
+    CHECK_FALSE(hitTest(path, PointF{5.0, -2.5}, 2.0));
+    CHECK_FALSE(hitTest(path, PointF{12.5, 5.0}, 2.0));
+    // Inside the box grown by the tolerance, but farther than it from the corner.
+    CHECK_FALSE(hitTest(path, PointF{-1.5, -1.5}, 2.0));
+}
+
 TEST_CASE("outline drops consecutive duplicates in every ring", "[core][AnnotationGeometry][Region]")
 {
     RegionGeometry region = holed();
