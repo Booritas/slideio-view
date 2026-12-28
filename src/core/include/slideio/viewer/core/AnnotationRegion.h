@@ -1,0 +1,57 @@
+#pragma once
+
+#include "slideio/viewer/core/AnnotationGeometry.h"
+#include "slideio/viewer/core/Types.h"
+
+#include <optional>
+
+namespace slideio::viewer::core
+{
+
+/// Why a region edit produced no ring. A shape is one piece without holes, so
+/// an edit that would make it anything else is refused and the caller keeps
+/// its base.
+enum class RegionRefusal { None, WouldSplit, WouldMakeHole, WouldEmpty, NoChange };
+
+struct RegionEdit
+{
+    std::optional<PolygonGeometry> ring;   // present iff refusal == None
+    RegionRefusal refusal = RegionRefusal::None;
+};
+
+/// Points after the first on each semicircular end of a capsule, so a disc
+/// has twice this many vertices. Fixed, never adaptive: a stored shape must
+/// not depend on the gesture's speed or the zoom.
+constexpr int kCapsuleArcVertices = 16;
+
+/// Region arithmetic runs on a grid of this many decimals of a level-0 pixel.
+constexpr int kRegionPrecisionDecimals = 3;
+
+/// `base` with `stamp` added. Both are read with the even-odd fill rule, the
+/// one the painter and hitTest use, so a self-intersecting base resolves to
+/// exactly the interior the user saw.
+///
+/// The result is one closed, simple ring: vertices rounded to the grid, exact
+/// duplicates and spikes removed, and no other change, so the part of `base`
+/// the stamp did not touch keeps its vertices. The start vertex and winding
+/// may differ from `base`.
+///
+/// An empty `base` returns `stamp` itself. NoChange means the result is `base`
+/// after rounding.
+[[nodiscard]] RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp);
+
+/// `base` with `stamp` removed; the same rules as regionUnion. An empty `base`
+/// is NoChange.
+[[nodiscard]] RegionEdit regionDifference(const PolygonGeometry& base, const PolygonGeometry& stamp);
+
+/// The brush stamp: the closed stadium of `radius` around the segment from
+/// `from` to `to`, or a disc when the two are the same point. A radius of zero
+/// or less gives a degenerate ring.
+[[nodiscard]] PolygonGeometry capsule(PointF from, PointF to, double radius);
+
+/// `ring` with vertices closer than `tolerance` to the line through their
+/// neighbours removed. The remaining vertices are unchanged. Returns `ring`
+/// itself when fewer than kMinPolygonVertices would remain.
+[[nodiscard]] PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance);
+
+} // namespace slideio::viewer::core
