@@ -111,6 +111,7 @@ add_executable(slideio-viewer-ui-tests
     ui/AboutInfoTest.cpp
     ui/BuiltLevelCacheSettingsTest.cpp
     ui/AutomationSettingsTest.cpp
+    ui/AutomationJsonTest.cpp
     ui/AnnotationCountExportTest.cpp
     ui/CsvFormatTest.cpp
     ui/AnnotationMeasurementExportTest.cpp
