@@ -263,3 +263,20 @@ TEST_CASE("simplifiedRing keeps the polygon minimum", "[core][AnnotationRegion]"
             >= static_cast<std::size_t>(kMinPolygonVertices));
     REQUIRE(simplifiedRing(square(), 100.0).vertices.size() == 4);
 }
+
+// Dropping the bottom bulge at (5,-2) would leave the notch from the top, which reaches y = -1, crossing the
+// bottom edge.
+TEST_CASE("simplifiedRing returns the ring when simplifying would make it cross", "[core][AnnotationRegion]")
+{
+    const PolygonGeometry ring{{PointF{0, 0}, PointF{5, -2}, PointF{10, 0}, PointF{10, 10}, PointF{5, -1},
+                                PointF{0, 10}},
+                               true};
+    REQUIRE_FALSE(isSelfIntersecting(outline(AnnotationGeometry{ring})));
+
+    const PolygonGeometry simple = simplifiedRing(ring, 3.0);
+    REQUIRE(simple.vertices.size() == ring.vertices.size());
+    for (std::size_t i = 0; i < ring.vertices.size(); ++i) {
+        REQUIRE(simple.vertices[i].x == ring.vertices[i].x);
+        REQUIRE(simple.vertices[i].y == ring.vertices[i].y);
+    }
+}
