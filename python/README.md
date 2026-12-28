@@ -47,8 +47,37 @@ personal data under the GDPR, wherever your script stores or sends them.
 
 ## MCP server
 
-`slideio-viewer-mcp`, the command that offers these functions to an AI agent,
-is added by the MCP server module and does not work yet.
+`slideio-viewer-mcp` offers the viewer's commands to an AI agent as MCP tools
+over stdio. Snapshots may contain PHI: they are sent to the MCP client and from
+there to its model endpoint, so use it only with an endpoint approved for such
+data.
+
+Start the viewer, then add this to the `mcpServers` of Claude Desktop
+(`claude_desktop_config.json`) or Claude Code (`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "slideio-viewer": {
+      "command": "slideio-viewer-mcp",
+      "args": ["--instance", "<pid>"]
+    }
+  }
+}
+```
+
+- `args` is optional. `--instance <pid>` picks one of several running viewers.
+- `--launch` starts a viewer when none is running, from the PATH or from
+  `--executable <path>`.
+- If the client does not find the command, give its full path, for example
+  `<venv>/Scripts/slideio-viewer-mcp.exe`.
+- There is one tool per viewer command, named like `viewer_view_get`. The list
+  is read when the server starts, so restart it after updating the viewer.
+- `viewer_view_navigate` and `viewer_view_snapshot` take `only_if_unmoved`, which
+  leaves the view alone when the viewer's state has changed since the agent's
+  last result.
+- A lost connection or a missing reply is retried once on a new connection, so
+  a command may run twice.
 
 ## Tests
 

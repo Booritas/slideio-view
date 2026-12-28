@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import time
+from contextlib import asynccontextmanager
+
+import anyio
+import pytest
+from mcp import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+from mcp.types import ImageContent, TextContent
+
+from slideio_viewer import ViewerClient, ViewerError, mcp_server
+from slideio_viewer.mcp_server import ToolCallError, ViewerSession, build_tools, command_name, tool_name
+
+CATALOG = [
+    {
+        "name": "view.get",
+        "description": "Reports the view.",
+        "params": {"type": "object", "properties": {}, "additionalProperties": False},
+        "result": {"type": "object"},
+    },
+    {
+        "name": "view.snapshot",
+        "description": "Takes a picture.",
+        "params": {
+            "type": "object",
+            "properties": {"maxEdge": {"type": "integer"}, "expectedRevision": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "result": {"type": "object"},
+    },
+]
+
+
+class LostTransport:
+    """A connection that fails every read and counts the calls it was given."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.written: list[bytes] = []
+        self.closed = False
+
+    def write_line(self, data: bytes) -> None:
+        self.written.append(data)
+
+    def read_line(self, timeout: float) -> bytes:
+        raise self.error
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def result(value: object, request_id: int = 1) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", "id": request_id, "result": value}).encode() + b"\n"
+
+
+def error(code: int, message: str, data: dict, request_id: int = 1) -> bytes:
+    body = {"code": code, "message": message, "data": data}
+    return json.dumps({"jsonrpc": "2.0", "id": request_id, "error": body}).encode() + b"\n"
+
+
+def no_reconnect() -> ViewerClient:
+    raise AssertionError("must not reconnect")
+
+
+def session_over(transport, reconnect=no_reconnect) -> ViewerSession:
+    return ViewerSession(ViewerClient(transport), reconnect)
+
+
+def call(session: ViewerSession, name: str, arguments: dict | None = None):
+    return asyncio.run(session.call_tool(name, arguments or {}))
+
+
+def sent_params(transport, index: int = -1) -> dict:
+    return json.loads(transport.written[index])["params"]
+
+
+@pytest.mark.parametrize(
+    ("command", "tool"),
+    [
+        ("view.get", "viewer_view_get"),
+        ("slide.set_scene", "viewer_slide_set_scene"),
+        ("results.set_class_color", "viewer_results_set_class_color"),
+        ("viewer.describe", "viewer_viewer_describe"),
+    ],
+)
+def test_tool_and_command_names_round_trip(command, tool):
+    assert tool_name(command) == tool
+    assert command_name(tool) == command
+
+
+def test_command_name_refuses_a_foreign_tool():
+    with pytest.raises(ValueError):
+        command_name("other_view_get")
+
+
+def test_build_tools_makes_one_tool_per_command_without_touching_the_catalog():
+    before = copy.deepcopy(CATALOG)
+    get, snapshot = build_tools(CATALOG)
+    assert (get.name, snapshot.name) == ("viewer_view_get", "viewer_view_snapshot")
+    assert get.description == "Reports the view."
+    assert get.inputSchema == CATALOG[0]["params"]
+    added = snapshot.inputSchema["properties"]["only_if_unmoved"]
+    assert (added["type"], added["default"]) == ("boolean", False)
+    assert snapshot.inputSchema["additionalProperties"] is False
+    assert snapshot.description.startswith("Takes a picture.") and "only_if_unmoved" in snapshot.description
+    assert CATALOG == before
+
+
+def test_snapshot_returns_the_image_first_and_the_rest_as_text(fake):
+    fake.replies.append(result({"png": "iVBORw0=", "width": 4, "revision": 7}))
+    session = session_over(fake)
+    image, text = call(session, "viewer_view_snapshot")
+    assert isinstance(image, ImageContent)
+    assert (image.mimeType, image.data) == ("image/png", "iVBORw0=")
+    assert isinstance(text, TextContent)
+    assert json.loads(text.text) == {"width": 4, "revision": 7}
+    assert session.last_revision == 7
+
+
+def test_snapshot_saved_by_the_viewer_returns_text_only(fake):
+    fake.replies.append(result({"png": None, "savedTo": "C:/a.png"}))
+    (text,) = call(session_over(fake), "viewer_view_snapshot", {"savePath": "C:/a.png"})
+    assert json.loads(text.text) == {"savedTo": "C:/a.png"}
+
+
+@pytest.mark.parametrize("tool", ["viewer_view_navigate", "viewer_view_snapshot"])
+def test_only_if_unmoved_sends_the_last_revision(fake, tool):
+    fake.replies.append(result({}))
+    session = session_over(fake)
+    session.last_revision = 5
+    arguments = {"only_if_unmoved": True, "z": 0}
+    call(session, tool, arguments)
+    assert sent_params(fake) == {"z": 0, "expectedRevision": 5}
+    assert arguments == {"only_if_unmoved": True, "z": 0}
+
+
+@pytest.mark.parametrize(("flag", "revision"), [(False, 5), (True, None)])
+def test_only_if_unmoved_is_stripped_when_it_has_no_effect(fake, flag, revision):
+    fake.replies.append(result({}))
+    session = session_over(fake)
+    session.last_revision = revision
+    call(session, "viewer_view_navigate", {"only_if_unmoved": flag})
+    assert sent_params(fake) == {}
+
+
+def test_only_if_unmoved_is_passed_on_to_commands_that_do_not_have_it(fake):
+    """The viewer then refuses it by name, rather than it being ignored in silence."""
+    fake.replies.append(result({}))
+    call(session_over(fake), "viewer_view_fit", {"only_if_unmoved": True})
+    assert sent_params(fake) == {"only_if_unmoved": True}
+
+
+def test_viewer_error_names_itself_and_updates_the_revision(fake):
+    fake.replies.append(error(1007, "The state has changed", {"name": "StaleContext", "revision": 9}))
+    session = session_over(fake)
+    with pytest.raises(ToolCallError) as caught:
+        call(session, "viewer_view_navigate")
+    first, data = str(caught.value).split("\n", 1)
+    assert first == "StaleContext: The state has changed"
+    assert json.loads(data) == {"name": "StaleContext", "revision": 9}
+    assert session.last_revision == 9
+
+
+def test_error_text_leaves_out_the_picture(fake):
+    fake.replies.append(error(1005, "not finished", {"name": "Timeout", "png": "iVBORw0=", "revision": 3}))
+    with pytest.raises(ToolCallError) as caught:
+        call(session_over(fake), "viewer_view_snapshot")
+    assert "Timeout: not finished" in str(caught.value)
+    assert "iVBORw0=" not in str(caught.value)
+
+
+@pytest.mark.parametrize("revision", [True, "8", None, 8.5])
+def test_only_an_integer_revision_is_remembered(fake, revision):
+    fake.replies.append(result({"revision": revision}))
+    session = session_over(fake)
+    session.last_revision = 5
+    call(session, "viewer_view_get")
+    assert session.last_revision == 5
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "timeout"),
+    [
+        ("viewer_slide_open", {}, 120),
+        ("viewer_results_open", {}, 120),
+        ("viewer_view_get", {}, 30),
+        ("viewer_view_snapshot", {}, 30),
+        ("viewer_view_snapshot", {"waitMs": 60000}, 90),
+    ],
+)
+def test_slow_commands_get_a_longer_timeout(tool, arguments, timeout):
+    seen = []
+
+    class Client:
+        def call(self, method, *, timeout, **params):
+            seen.append(timeout)
+            return {}
+
+    asyncio.run(ViewerSession(Client(), no_reconnect).call_tool(tool, arguments))
+    assert seen == [timeout]
+
+
+@pytest.mark.parametrize("failure", [ConnectionError("gone"), TimeoutError("late"), OSError("broken")])
+def test_transport_failure_reconnects_and_retries_once(fake, failure):
+    lost = LostTransport(failure)
+    fake.replies.append(result({"revision": 2}))
+    session = session_over(lost, lambda: ViewerClient(fake))
+    (text,) = call(session, "viewer_view_navigate", {"z": 1})
+    assert json.loads(text.text) == {"revision": 2}
+    assert lost.closed
+    assert (len(lost.written), len(fake.written)) == (1, 1)
+    assert sent_params(lost) == sent_params(fake) == {"z": 1}
+
+
+def test_a_second_transport_failure_is_reported_not_retried():
+    connections = []
+
+    def reconnect() -> ViewerClient:
+        connections.append(LostTransport(ConnectionError("gone again")))
+        return ViewerClient(connections[-1])
+
+    with pytest.raises(ToolCallError, match="ConnectionError: gone again"):
+        call(session_over(LostTransport(ConnectionError("gone")), reconnect), "viewer_view_get")
+    assert len(connections) == 1
+    assert len(connections[0].written) == 1
+
+
+def test_a_failed_reconnect_is_reported_and_the_next_call_tries_again(fake):
+    outcomes = [ViewerError(0, "NoViewer", "none running"), ViewerClient(fake)]
+
+    def reconnect() -> ViewerClient:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    session = session_over(LostTransport(ConnectionError("gone")), reconnect)
+    with pytest.raises(ToolCallError, match="NoViewer: none running"):
+        call(session, "viewer_view_get")
+    fake.replies.append(result({"ok": True}))
+    (text,) = call(session, "viewer_view_get")
+    assert json.loads(text.text) == {"ok": True}
+
+
+def test_concurrent_calls_do_not_share_the_client():
+    class Client:
+        active = 0
+        most = 0
+
+        def call(self, method, *, timeout, **params):
+            self.active += 1
+            self.most = max(self.most, self.active)
+            time.sleep(0.02)
+            self.active -= 1
+            return {}
+
+    client = Client()
+    session = ViewerSession(client, no_reconnect)
+
+    async def both() -> None:
+        await asyncio.gather(*(session.call_tool("viewer_view_get", {}) for _ in range(3)))
+
+    asyncio.run(both())
+    assert client.most == 1
+
+
+def test_serve_marks_a_viewer_error_as_an_error_result(fake, monkeypatch):
+    """Through the SDK's own client, joined to the server in memory."""
+    fake.replies.append(error(1001, "A dialog is open", {"name": "Busy", "detail": "Preferences"}))
+    fake.replies.append(result({"png": "iVBORw0=", "revision": 1}, request_id=2))
+    session = session_over(fake)
+
+    async def talk():
+        async with create_client_server_memory_streams() as (client_streams, server_streams):
+
+            @asynccontextmanager
+            async def in_memory():
+                yield server_streams
+
+            monkeypatch.setattr(mcp_server, "stdio_server", in_memory)
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(mcp_server.serve, session, build_tools(CATALOG))
+                async with ClientSession(*client_streams) as client:
+                    await client.initialize()
+                    listed = await client.list_tools()
+                    busy = await client.call_tool("viewer_view_get", {})
+                    picture = await client.call_tool("viewer_view_snapshot", {"only_if_unmoved": True})
+                tasks.cancel_scope.cancel()
+            return listed, busy, picture
+
+    listed, busy, picture = asyncio.run(talk())
+    assert [tool.name for tool in listed.tools] == ["viewer_view_get", "viewer_view_snapshot"]
+    assert busy.isError
+    assert len(busy.content) == 1 and busy.content[0].text.startswith("Busy: A dialog is open")
+    assert not picture.isError
+    assert [content.type for content in picture.content] == ["image", "text"]
+
+
+def test_main_passes_its_arguments_to_connect_and_reports_failure_on_stderr(monkeypatch, capsys):
+    seen = []
+
+    def refuse(**arguments):
+        seen.append(arguments)
+        raise ViewerError(0, "NoViewer", "none running")
+
+    monkeypatch.setattr(mcp_server, "connect", refuse)
+    assert mcp_server.main(["--instance", "42", "--launch", "--executable", "viewer.exe"]) == 1
+    assert seen == [{"instance": 42, "launch": True, "executable": "viewer.exe"}]
+    assert capsys.readouterr().out == ""
