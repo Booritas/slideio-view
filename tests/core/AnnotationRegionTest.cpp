@@ -325,13 +325,13 @@ TEST_CASE("a pinched hole is taken apart into two", "[core][AnnotationRegion]")
 TEST_CASE("a pinched hole around an island is WouldSplit", "[core][AnnotationRegion]")
 {
     RingSet rings = solid(square(0, 0, 6));
-    for (const PolygonGeometry& cell : {square(1, 3, 1), square(3, 2, 1), square(1, 2, 1), square(2, 2, 1),
-                                        square(3, 3, 1), square(2, 4, 1)}) {
+    for (const PolygonGeometry& cell : {square(1, 2, 1), square(1, 3, 1), square(1, 4, 1), square(2, 2, 1),
+                                        square(2, 4, 1), square(3, 2, 1)}) {
         const RegionEdit edit = regionDifference(rings, cell);
         REQUIRE(edit.refusal == RegionRefusal::None);
         rings = *edit.rings;
     }
-    requireRefusal(regionDifference(rings, square(1, 4, 1)), RegionRefusal::WouldSplit);
+    requireRefusal(regionDifference(rings, square(3, 3, 1)), RegionRefusal::WouldSplit);
 }
 
 // The three cells leave a hole at (2,1) that touches the outer ring at (2,1) and (3,1): the part above it hangs on by
@@ -362,6 +362,48 @@ TEST_CASE("a region with a touching hole takes further stamps", "[core][Annotati
     const RegionEdit notched = regionDifference(*edit.rings, square(9, 9, 1));
     requireAccepted(notched, 1);
     requireMeasuredArea(*notched.rings, 91.0);
+}
+
+// The first hole touches the left edge. The second touches the bottom edge and the first hole, which cuts the lower
+// left corner off.
+TEST_CASE("two holes closing a chain with the outer ring are WouldSplit", "[core][AnnotationRegion]")
+{
+    const Ring first{PointF{0, 5}, PointF{2, 3}, PointF{4, 5}, PointF{2, 7}};
+    const PolygonGeometry second{{PointF{4, 5}, PointF{6, 0}, PointF{7, 5}}, true};
+    requireRefusal(regionDifference(RingSet{square().vertices, {first}}, second), RegionRefusal::WouldSplit);
+}
+
+TEST_CASE("two holes each touching the outer ring once are accepted", "[core][AnnotationRegion]")
+{
+    const Ring first{PointF{0, 5}, PointF{2, 3}, PointF{4, 5}, PointF{2, 7}};
+    const PolygonGeometry second{{PointF{5, 4}, PointF{6, 0}, PointF{7, 5}}, true};
+    const RegionEdit edit = regionDifference(RingSet{square().vertices, {first}}, second);
+    requireAccepted(edit, 2);
+    requireMeasuredArea(*edit.rings, 87.5);
+    requireRefusal(regionDifference(*edit.rings, disc({50, 50}, 2)), RegionRefusal::NoChange);
+}
+
+// Three rings through one point touch pairwise three times, but there is still only one way round.
+TEST_CASE("two holes touching the outer ring at the same point are accepted", "[core][AnnotationRegion]")
+{
+    const Ring first{PointF{0, 5}, PointF{3, 1}, PointF{4, 3}};
+    const PolygonGeometry second{{PointF{0, 5}, PointF{4, 7}, PointF{3, 9}}, true};
+    const RegionEdit edit = regionDifference(RingSet{square().vertices, {first}}, second);
+    requireAccepted(edit, 2);
+    requireMeasuredArea(*edit.rings, 90.0);
+    requireRefusal(regionDifference(*edit.rings, disc({50, 50}, 2)), RegionRefusal::NoChange);
+}
+
+// The cell at (3,4) hangs on by two points, although Clipper reads the result back as the same rings.
+TEST_CASE("a cell joined only at its corners is WouldSplit", "[core][AnnotationRegion]")
+{
+    RingSet rings = solid(square(0, 0, 5));
+    for (const PolygonGeometry& cell : {square(3, 3, 1), square(2, 4, 1)}) {
+        const RegionEdit edit = regionDifference(rings, cell);
+        requireAccepted(edit, 1);
+        rings = *edit.rings;
+    }
+    requireRefusal(regionDifference(rings, square(4, 4, 1)), RegionRefusal::WouldSplit);
 }
 
 TEST_CASE("two lobes joined at a point stay WouldSplit", "[core][AnnotationRegion]")

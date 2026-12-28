@@ -43,12 +43,12 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// from `base`.
 ///
 /// A hole may touch the outer ring or another hole, at a vertex or at a point
-/// along an edge, and comes back as a ring of its own. A result with such a
-/// touch is accepted only when it is stable: core::measure() gives it an area,
-/// and resolving it again without a stamp gives the same rings, so that a later
-/// stamp that misses it is NoChange. Otherwise it is WouldSplit, as are an
-/// island inside a hole and parts of the region that meet only at points --
-/// except where touching holes join the parts and the result is stable.
+/// along an edge, and comes back as a ring of its own. Touching rings must not
+/// close a chain: a hole touching the outer ring twice, or two holes touching
+/// it and each other, leave a part of the region hanging on by points only. A
+/// result with parts that meet only at points is WouldSplit, and so are an
+/// island inside a hole and touching rings that core::measure() would give no
+/// area.
 ///
 /// A `base` with an empty outer ring returns `stamp` itself. NoChange means the
 /// result is `base` after rounding, its holes in any order.
@@ -63,9 +63,8 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// kMaxRegionCoordinate; otherwise the edit is NoChange.
 [[nodiscard]] RegionEdit regionUnion(const RingSet& base, const PolygonGeometry& stamp);
 
-/// `base` with `stamp` removed; the same rules as regionUnion, the
-/// stability of touching rings included. A `base`
-/// with an empty outer ring is NoChange.
+/// `base` with `stamp` removed; the same rules as regionUnion, those
+/// for touching rings included. A `base` with an empty outer ring is NoChange.
 [[nodiscard]] RegionEdit regionDifference(const RingSet& base, const PolygonGeometry& stamp);
 
 /// The brush stamp: the closed stadium of `radius` around the segment from

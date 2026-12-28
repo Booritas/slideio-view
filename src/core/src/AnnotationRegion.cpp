@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -267,25 +268,6 @@ RegionRefusal readTree(const Clipper2Lib::PolyTree64& tree, GridRings& rings)
     return RegionRefusal::None;
 }
 
-// `subject` with `clip` applied, read as one outer ring and its holes, or why
-// the result is not one piece.
-RegionRefusal resolve(Clipper2Lib::ClipType operation, const GridRings& subject, const Clipper2Lib::Paths64& clip,
-                      GridRings& result)
-{
-    Clipper2Lib::Clipper64 clipper;
-    // Under even-odd, a ring inside the outer one is a hole.
-    clipper.AddSubject({subject.outer});
-    clipper.AddSubject(subject.holes);
-    clipper.AddClip(clip);
-
-    // A tree rather than a list of paths, so a hole is told from a second
-    // piece by nesting and not inferred from orientation.
-    Clipper2Lib::PolyTree64 tree;
-    Clipper2Lib::Paths64 open;
-    clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
-    return readTree(tree, result);
-}
-
 RingSet fromGrid(const GridRings& grid)
 {
     RingSet rings{fromGrid(grid.outer), {}};
@@ -296,28 +278,75 @@ RingSet fromGrid(const GridRings& grid)
     return rings;
 }
 
-bool anyVertexOn(const Clipper2Lib::Path64& path, const Clipper2Lib::Path64& ring)
+// A point where rings touch, and one of the rings meeting there.
+struct Touch
 {
-    const Clipper2Lib::Rect64 bounds = Clipper2Lib::GetBounds(ring);
-    return std::any_of(path.begin(), path.end(), [&](const Clipper2Lib::Point64& p) {
-        return p.x >= bounds.left && p.x <= bounds.right && p.y >= bounds.top && p.y <= bounds.bottom
-            && Clipper2Lib::PointInPolygon(p, ring) == Clipper2Lib::PointInPolygonResult::IsOn;
-    });
-}
+    Clipper2Lib::Point64 point;
+    std::size_t ring = 0;
 
-// Whether any two of the rings touch, at a vertex of either.
-bool hasTouchingRings(const GridRings& rings)
+    bool operator<(const Touch& other) const
+    {
+        return point != other.point ? gridLess(point, other.point) : ring < other.ring;
+    }
+    bool operator==(const Touch& other) const { return point == other.point && ring == other.ring; }
+};
+
+// Every point where a vertex of one ring lies on another ring, once for each
+// ring meeting there, sorted by point. The outer ring is number 0.
+std::vector<Touch> touchesOf(const GridRings& rings)
 {
-    for (std::size_t i = 0; i < rings.holes.size(); ++i) {
-        const Clipper2Lib::Path64& hole = rings.holes[i];
-        if (anyVertexOn(hole, rings.outer) || anyVertexOn(rings.outer, hole)) {
-            return true;
-        }
-        for (std::size_t j = 0; j < rings.holes.size(); ++j) {
-            if (i != j && anyVertexOn(hole, rings.holes[j])) {
-                return true;
+    std::vector<const Clipper2Lib::Path64*> all{&rings.outer};
+    for (const Clipper2Lib::Path64& hole : rings.holes) {
+        all.push_back(&hole);
+    }
+    std::vector<Touch> touches;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Clipper2Lib::Rect64 bounds = Clipper2Lib::GetBounds(*all[i]);
+        for (std::size_t j = 0; j < all.size(); ++j) {
+            if (i == j) {
+                continue;
+            }
+            for (const Clipper2Lib::Point64& p : *all[j]) {
+                if (p.x >= bounds.left && p.x <= bounds.right && p.y >= bounds.top && p.y <= bounds.bottom
+                    && Clipper2Lib::PointInPolygon(p, *all[i]) == Clipper2Lib::PointInPolygonResult::IsOn) {
+                    touches.push_back(Touch{p, i});
+                    touches.push_back(Touch{p, j});
+                }
             }
         }
+    }
+    std::sort(touches.begin(), touches.end());
+    touches.erase(std::unique(touches.begin(), touches.end()), touches.end());
+    return touches;
+}
+
+// Whether the touching rings close a chain, which cuts off the part of the
+// region the chain goes round: that part hangs on by points only. The rings and
+// the touch points are the nodes of a graph, a touch joins its point to its
+// ring, and a chain is a cycle. The points are nodes, rather than edges between
+// rings, because three rings meeting at one point close nothing.
+bool touchesCloseAChain(const std::vector<Touch>& touches, std::size_t ringCount)
+{
+    // Union-find. The rings come first, then the points in sorted order.
+    std::vector<std::size_t> parent(ringCount);
+    std::iota(parent.begin(), parent.end(), std::size_t{0});
+    const auto rootOf = [&parent](std::size_t node) {
+        while (parent[node] != node) {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        return node;
+    };
+    for (std::size_t i = 0; i < touches.size(); ++i) {
+        if (i == 0 || touches[i].point != touches[i - 1].point) {
+            parent.push_back(parent.size());
+        }
+        const std::size_t ring = rootOf(touches[i].ring);
+        const std::size_t point = rootOf(parent.size() - 1);
+        if (ring == point) {
+            return true;
+        }
+        parent[ring] = point;
     }
     return false;
 }
@@ -329,19 +358,12 @@ bool isMeasurable(const RingSet& rings)
         && ringsNested(rings.outer, rings.holes);
 }
 
-// Whether a result may be stored: it has an area, and Clipper reads it back as
-// the same rings. Touching rings that enclose a part of the region between them
-// leave it hanging on by points, and Clipper may return that shape once as an
-// outer ring with a hole and the next time as two parts, so that every later
-// stamp on it would be refused. Rings that do not touch have only one reading.
-bool isStable(const GridRings& grid, const RingSet& rings)
+// Whether rings that may touch are one piece that measure() gives an area.
+// Rings that do not touch need no test: Clipper's tree has already told.
+bool isOnePiece(const GridRings& grid, const RingSet& rings)
 {
-    if (!hasTouchingRings(grid)) {
-        return true;
-    }
-    GridRings again;
-    return isMeasurable(rings)
-        && resolve(Clipper2Lib::ClipType::Union, grid, {}, again) == RegionRefusal::None && sameRings(again, grid);
+    const std::vector<Touch> touches = touchesOf(grid);
+    return touches.empty() || (!touchesCloseAChain(touches, 1 + grid.holes.size()) && isMeasurable(rings));
 }
 
 RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const PolygonGeometry& stamp)
@@ -352,9 +374,19 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const P
         before.holes.push_back(toGrid(hole));
     }
 
+    Clipper2Lib::Clipper64 clipper;
+    // Under even-odd, a ring inside the outer one is a hole.
+    clipper.AddSubject({before.outer});
+    clipper.AddSubject(before.holes);
+    clipper.AddClip({toGrid(stamp.vertices)});
+
+    // A tree rather than a list of paths, so a hole is told from a second
+    // piece by nesting and not inferred from orientation.
+    Clipper2Lib::PolyTree64 tree;
+    Clipper2Lib::Paths64 open;
+    clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
     GridRings after;
-    if (const RegionRefusal refusal = resolve(operation, before, {toGrid(stamp.vertices)}, after);
-        refusal != RegionRefusal::None) {
+    if (const RegionRefusal refusal = readTree(tree, after); refusal != RegionRefusal::None) {
         return refused(refusal);
     }
 
@@ -367,7 +399,7 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const P
     }
 
     RingSet rings = fromGrid(after);
-    if (!isStable(after, rings)) {
+    if (!isOnePiece(after, rings)) {
         return refused(RegionRefusal::WouldSplit);
     }
     return RegionEdit{std::move(rings), RegionRefusal::None};
