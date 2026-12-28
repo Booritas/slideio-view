@@ -20,6 +20,8 @@ else()
     set(_suffix "")
 endif()
 
+# The application uses Qt Network for a local pipe only, so the plugins that
+# windeployqt adds for it -- TLS backends and network status -- serve nothing.
 message(STATUS "windeployqt: ${WINDEPLOYQT_EXECUTABLE} ${_exe}")
 execute_process(
     COMMAND "${WINDEPLOYQT_EXECUTABLE}"
@@ -27,6 +29,7 @@ execute_process(
             --dir "${SLIDEIO_VIEWER_BIN_DIR}"
             --plugindir "${SLIDEIO_VIEWER_PLUGIN_DIR}"
             --no-translations
+            --skip-plugin-types tls,networkinformation
             "${_exe}"
     RESULT_VARIABLE _rc)
 if(NOT _rc EQUAL 0)
@@ -52,6 +55,7 @@ file(COPY "${_offscreen}" DESTINATION "${SLIDEIO_VIEWER_PLUGIN_DIR}/platforms")
 foreach(_required
         "${SLIDEIO_VIEWER_BIN_DIR}/Qt6Core${_suffix}.dll"
         "${SLIDEIO_VIEWER_BIN_DIR}/Qt6Gui${_suffix}.dll"
+        "${SLIDEIO_VIEWER_BIN_DIR}/Qt6Network${_suffix}.dll"
         "${SLIDEIO_VIEWER_BIN_DIR}/Qt6Widgets${_suffix}.dll"
         "${SLIDEIO_VIEWER_BIN_DIR}/Qt6OpenGLWidgets${_suffix}.dll"
         "${SLIDEIO_VIEWER_PLUGIN_DIR}/platforms/qwindows${_suffix}.dll"
