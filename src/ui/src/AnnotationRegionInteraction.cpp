@@ -35,6 +35,16 @@ bool isSubtractModifier(Qt::KeyboardModifiers mods)
     return mods.testFlag(Qt::AltModifier) || mods.testFlag(Qt::ControlModifier);
 }
 
+Qt::KeyboardModifiers modifiersAfterKey(Qt::KeyboardModifiers reported, int key, bool pressed)
+{
+    if (key == Qt::Key_Alt) {
+        reported.setFlag(Qt::AltModifier, pressed);
+    } else if (key == Qt::Key_Control) {
+        reported.setFlag(Qt::ControlModifier, pressed);
+    }
+    return reported;
+}
+
 StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool pressInsideSelected,
                                         const QString& selectedLayerRefusal, Qt::KeyboardModifiers mods)
 {

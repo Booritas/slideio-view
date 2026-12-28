@@ -446,6 +446,10 @@ private:
     /// goes back to how it was at the press. Safe to call with no stroke live.
     void cancelRegionStroke();
 
+    /// Remembers the modifiers now held, for the brush circle's dashes, and
+    /// repaints it when that changes what it shows.
+    void setBrushModifiers(Qt::KeyboardModifiers modifiers);
+
     /// The brush circle under the pointer. `painter` works in screen pixels.
     void paintBrushCursor(QPainter& painter);
 

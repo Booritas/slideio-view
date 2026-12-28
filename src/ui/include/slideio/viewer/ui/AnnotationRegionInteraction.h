@@ -68,6 +68,11 @@ struct StrokeTargetDecision
 /// Alt+left-drag for moving windows, so it never reaches the viewport.
 [[nodiscard]] bool isSubtractModifier(Qt::KeyboardModifiers mods);
 
+/// The modifiers held once `key` has gone down or up, given what its event
+/// reported. Set from the key itself, because the state around a modifier's own
+/// key event can still be the one from before it.
+[[nodiscard]] Qt::KeyboardModifiers modifiersAfterKey(Qt::KeyboardModifiers reported, int key, bool pressed);
+
 /// Only the selected closed polygon is ever edited, and only by a press inside
 /// it (or on its outline -- `pressInsideSelected` includes the hit tolerance) or
 /// with Shift. Starting inside an unselected shape makes a new one, so the brush

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace slideio::viewer;
@@ -259,4 +260,29 @@ TEST_CASE("a press on a shape that crosses itself does not pan", "[ui][Annotatio
     const auto decision = regionStrokeTarget(&shape, true, QString("The layer is locked."), Qt::NoModifier);
     REQUIRE(decision.target == StrokeTarget::Refused);
     CHECK_FALSE(decision.pansWhenRefused);
+}
+
+TEST_CASE("a subtract key counts from its own press to its own release", "[ui][AnnotationRegionInteraction]")
+{
+    // Whether or not the event already reports the key: the brush circle
+    // turned dashed one event late when it was taken as reported.
+    for (const auto& [key, flag] : {std::pair{Qt::Key_Alt, Qt::AltModifier},
+                                    std::pair{Qt::Key_Control, Qt::ControlModifier}}) {
+        CHECK(isSubtractModifier(modifiersAfterKey(Qt::NoModifier, key, true)));
+        CHECK(isSubtractModifier(modifiersAfterKey(flag, key, true)));
+        CHECK_FALSE(isSubtractModifier(modifiersAfterKey(flag, key, false)));
+        CHECK_FALSE(isSubtractModifier(modifiersAfterKey(Qt::NoModifier, key, false)));
+    }
+}
+
+TEST_CASE("releasing one subtract key keeps the other", "[ui][AnnotationRegionInteraction]")
+{
+    const Qt::KeyboardModifiers both = Qt::AltModifier | Qt::ControlModifier;
+    CHECK(modifiersAfterKey(both, Qt::Key_Alt, false) == Qt::KeyboardModifiers(Qt::ControlModifier));
+}
+
+TEST_CASE("another key leaves the modifiers as reported", "[ui][AnnotationRegionInteraction]")
+{
+    CHECK(modifiersAfterKey(Qt::AltModifier, Qt::Key_B, true) == Qt::KeyboardModifiers(Qt::AltModifier));
+    CHECK(modifiersAfterKey(Qt::NoModifier, Qt::Key_B, false) == Qt::KeyboardModifiers(Qt::NoModifier));
 }

@@ -1882,6 +1882,11 @@ struct ViewportWidget::Impl
     /// Brush by its key shows the circle before the mouse moves.
     QPointF brushCursorPos;
     bool brushCursorVisible = false;
+    /// The modifiers held, as the last key or pointer event left them. Not
+    /// QGuiApplication::keyboardModifiers(): during a modifier's own key event
+    /// that still holds the state from before it, so the circle drew one event
+    /// late in both directions.
+    Qt::KeyboardModifiers brushModifiers = Qt::NoModifier;
 
     core::PointF drawAnchorSlide;
     core::PointF drawCurrentSlide;
@@ -5026,15 +5031,24 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
     }
 }
 
+void ViewportWidget::setBrushModifiers(Qt::KeyboardModifiers modifiers)
+{
+    const bool changed = isSubtractModifier(modifiers) != isSubtractModifier(m_impl->brushModifiers);
+    m_impl->brushModifiers = modifiers;
+    // A live stroke draws its own mode, fixed at the press.
+    if (changed && m_impl->brushCursorVisible && !m_impl->regionStroke.active) {
+        update();
+    }
+}
+
 void ViewportWidget::paintBrushCursor(QPainter& painter)
 {
     // During a stroke, what the stroke does: its radius and its mode are fixed
     // at the press, whatever the wheel and the keys do since. Idle, what the
-    // next one would do -- asked of the keyboard, not of the last mouse event,
-    // because the circle has to turn dashed before the pointer moves.
+    // next one would do.
     const Impl::RegionStroke& stroke = m_impl->regionStroke;
     const bool live = stroke.active && m_impl->controller != nullptr;
-    const bool subtract = live ? stroke.subtract : isSubtractModifier(QGuiApplication::keyboardModifiers());
+    const bool subtract = live ? stroke.subtract : isSubtractModifier(m_impl->brushModifiers);
     const double radius =
         live ? stroke.radiusSlide * m_impl->controller->viewport().scale() : m_impl->brushDiameterPx * 0.5;
     painter.setPen(QPen(kPreviewColor, 1.0, subtract ? Qt::DashLine : Qt::SolidLine));
@@ -6534,6 +6548,7 @@ void ViewportWidget::mouseReleaseEvent(QMouseEvent* event)
 void ViewportWidget::mouseMoveEvent(QMouseEvent* event)
 {
     m_impl->brushCursorPos = event->position();
+    setBrushModifiers(event->modifiers());
     m_impl->brushCursorVisible = m_impl->activeTool == AnnotationTool::Brush;
     if (m_impl->brushCursorVisible) {
         update();
@@ -6874,9 +6889,7 @@ void ViewportWidget::mouseDoubleClickEvent(QMouseEvent* event)
 void ViewportWidget::keyPressEvent(QKeyEvent* event)
 {
     // Alt and Ctrl make the brush circle dashed. Not consumed.
-    if (m_impl->brushCursorVisible && (event->key() == Qt::Key_Alt || event->key() == Qt::Key_Control)) {
-        update();
-    }
+    setBrushModifiers(modifiersAfterKey(event->modifiers(), event->key(), /*pressed=*/true));
 
     // Auto-repeat would otherwise re-enter pan mode on every repeat.
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
@@ -7059,9 +7072,7 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
 
 void ViewportWidget::keyReleaseEvent(QKeyEvent* event)
 {
-    if (m_impl->brushCursorVisible && (event->key() == Qt::Key_Alt || event->key() == Qt::Key_Control)) {
-        update();
-    }
+    setBrushModifiers(modifiersAfterKey(event->modifiers(), event->key(), /*pressed=*/false));
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         m_impl->spaceHeld = false;
         updateCursor();
@@ -7077,6 +7088,9 @@ void ViewportWidget::focusOutEvent(QFocusEvent* event)
     // would leave the widget believing Space is held forever -- left-drag would
     // keep panning even under a drawing tool.
     m_impl->spaceHeld = false;
+    // Nor would the release of Alt in an Alt+Tab, which would leave the brush
+    // circle dashed. A key still held is read again from the next pointer move.
+    setBrushModifiers(Qt::NoModifier);
     // A move drag abandoned by focus loss has already written its moved
     // geometry into the model through the per-frame preview, and the eventual
     // release takes mouseReleaseEvent's dragOwner == None early return -- so
@@ -7148,6 +7162,7 @@ void ViewportWidget::focusOutEvent(QFocusEvent* event)
 void ViewportWidget::enterEvent(QEnterEvent* event)
 {
     m_impl->brushCursorPos = event->position();
+    setBrushModifiers(event->modifiers());
     m_impl->brushCursorVisible = m_impl->activeTool == AnnotationTool::Brush;
     if (m_impl->brushCursorVisible) {
         update();
