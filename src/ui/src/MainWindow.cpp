@@ -406,6 +406,12 @@ struct MainWindow::Impl
     /// workspace-change dialog is up and swap the model out from under a switch
     /// that already captured the old slide's key.
     bool slideLoadInFlight = false;
+    /// MainWindow::stateRevision(). Bumped where the slide, the view, Z/T, the
+    /// channels, the layers or the results attachment change, and deliberately
+    /// not by a results refresh or a results layer view: a run in progress
+    /// would otherwise make every client's context stale every second.
+    quint64 revision = 0;
+    void bumpRevision() { ++revision; }
     bool saveFailureReported = false;
     /// Slide paths already told, this session, that their annotations are
     /// stored under another identity: once is information, every reopen is noise.
@@ -510,7 +516,9 @@ struct MainWindow::Impl
     /// File > Close Processing Results and the tab's Close: detaches and
     /// forgets the scene's attachment, so the next open does not reattach.
     void closeProcessingResults();
-    void reloadProcessingResults();
+    /// The Results tab's Reload. Returns what to tell the user when it failed,
+    /// so the tab can show it in a box and automation can answer with it.
+    std::optional<QString> reloadProcessingResults();
     /// On every slide open: reattach the remembered workspace silently when
     /// the slide check passes outright, else say why in the status bar.
     void reattachResultsForOpenScene();
@@ -1122,42 +1130,8 @@ struct MainWindow::Impl
             });
         }
 
-        QObject::connect(closeAction, &QAction::triggered, owner, [this]() {
-            // A pending properties edit is committed by the aboutToCloseSlide
-            // listener above, which closeSlide() emits before it flushes.
-            viewportWidget->closeSlide();
-            // Here and not on slideClosed, which every open emits too: a slide
-            // close detaches the processing results and keeps them remembered.
-            detachResults();
-            closeAction->setEnabled(false);
-            // Paired with closeAction at all four of its sites -- construction,
-            // here, a successful open and a failed one: the three exports belong
-            // to the open scene, so they live and die with it.
-            exportCountsAction->setEnabled(false);
-            exportMeasurementsAction->setEnabled(false);
-            exportAnnotationsAction->setEnabled(false);
-            // Nothing is open now, so the title stops naming a slide. Done here
-            // and not from the slideClosed signal, which also fires at the start
-            // of every open: openSlide() sets the title before the viewport
-            // closes the previous slide, so clearing there would blank it for
-            // every open instead of only for a close. A stale title cost a whole
-            // session of group AC -- a correctly closed viewer read as a failed
-            // reopen.
-            owner->setWindowTitle(kApplicationTitle);
-            // Reset the tool here rather than on the slideClosed signal, which
-            // also fires at the start of every open. Putting the viewer away is
-            // the one case where returning to Navigate is what the user meant.
-            viewportWidget->setActiveTool(AnnotationTool::Pan);
-            sceneThumbnailPanel->clear();
-            associatedImagesPanel->clear();
-            // Both panels are empty now, so the memo of which file they hold
-            // has to go with them. The slideOpened handler skips the rebuild
-            // when the file has not changed -- without this, reopening the slide
-            // just closed left the Scenes panel blank for the rest of the
-            // session.
-            lastOpenedFilePath.clear();
-            // Dock panel visibility intentionally preserved — user-controlled.
-        });
+        // The automation path runs this same code.
+        QObject::connect(closeAction, &QAction::triggered, owner, [this]() { owner->closeSlide(); });
 
         QObject::connect(openLogAction, &QAction::triggered, owner, [this]() {
             QString path = logFilePath();
@@ -1459,6 +1433,7 @@ struct MainWindow::Impl
 
         // Viewport signals
         QObject::connect(viewportWidget, &ViewportWidget::viewportChanged, owner, [this]() {
+            bumpRevision();
             auto* ctrl = viewportWidget->controller();
             if (!ctrl) {
                 return;
@@ -1471,6 +1446,10 @@ struct MainWindow::Impl
             zoomIndicatorWidget->setZoomLevel(vp.scale(), baseMag);
         });
 
+        QObject::connect(viewportWidget, &ViewportWidget::zTChanged, owner, [this]() { bumpRevision(); });
+        QObject::connect(viewportWidget, &ViewportWidget::channelSettingsChanged, owner,
+            [this]() { bumpRevision(); });
+
         QObject::connect(viewportWidget, &ViewportWidget::cursorMoved, owner,
             [this](double slideX, double slideY) {
                 statusBarManager->updateCursorPosition(slideX, slideY);
@@ -1478,6 +1457,7 @@ struct MainWindow::Impl
 
         QObject::connect(viewportWidget, &ViewportWidget::slideOpened, owner,
             [this](const std::string& filePath) {
+                bumpRevision();
                 const bool sameFile = (filePath == lastOpenedFilePath);
                 lastOpenedFilePath = filePath;
                 // Here and not in openSlide(): the open is asynchronous, and a
@@ -1750,6 +1730,7 @@ struct MainWindow::Impl
             });
 
         QObject::connect(viewportWidget, &ViewportWidget::slideClosed, owner, [this]() {
+            bumpRevision();
             // Disabling the action is what satisfies "no drawing tool without a
             // slide" (spec §6); the active tool is deliberately left alone.
             // openSlide() calls closeSlide() first, so resetting it here would
@@ -1863,18 +1844,8 @@ struct MainWindow::Impl
 
         QObject::connect(sceneThumbnailPanel, &SceneThumbnailPanel::sceneSelected, owner,
             [this](int sceneIndex) {
-                auto filePath = viewportWidget->currentFilePath();
-                if (filePath.empty()) return;
-                // The scene already on screen: nothing to open. Opening it
-                // anyway would return to RGB and re-fit, because only a
-                // reopen keeps the stain rendition and the view.
-                if (viewportWidget->isSlideOpen() && !viewportWidget->isAuxImageShown()
-                    && sceneIndex == viewportWidget->currentSceneIndex()) {
-                    return;
-                }
-
-                viewportWidget->openScene(filePath, sceneIndex);
-                sceneThumbnailPanel->setActiveScene(sceneIndex, false);
+                // The automation path runs this same code, refusals included.
+                owner->setScene(sceneIndex);
             });
 
         QObject::connect(associatedImagesPanel, &SceneThumbnailPanel::auxImageSelected, owner,
@@ -3236,6 +3207,8 @@ void MainWindow::Impl::updateResultsActions()
 void MainWindow::Impl::attachResults(const std::string& dir, const std::vector<core::ResultsLayerView>& savedViews,
                                      std::unique_ptr<core::ResultsSource> opened)
 {
+    // First, so a failed attach counts too: it has let go of what was attached.
+    bumpRevision();
     const core::SlideInfo& info = viewportWidget->slideInfo();
     const core::Rect<double> sceneRect{0.0, 0.0, static_cast<double>(info.width), static_cast<double>(info.height)};
 
@@ -3280,6 +3253,7 @@ void MainWindow::Impl::attachResults(const std::string& dir, const std::vector<c
 
 void MainWindow::Impl::detachResults()
 {
+    bumpRevision();
     if (viewportWidget != nullptr) {
         viewportWidget->setResultsService(nullptr);
     }
@@ -3346,88 +3320,51 @@ void MainWindow::Impl::openProcessingResults()
     const std::string dir = QDir::toNativeSeparators(chosen).toStdString();
     const std::string slidePath = viewportWidget->currentFilePath();
     const int scene = viewportWidget->currentSceneIndex();
-    const std::string slideId = viewportWidget->currentSlideId();
 
-    std::optional<core::ResultsAttachmentSettings> remembered;
-    if (!slideId.empty()) {
-        remembered = resultsSettings->find(slideId, scene);
-    }
-    // A remembered "Attach anyway" and remembered views count only for the
-    // same workspace folder.
-    const bool sameWorkspace = remembered && core::sameSlidePath(remembered->workspacePath, dir);
-    std::string attachAnyway = sameWorkspace ? remembered->attachAnywaySlidePath : std::string();
-
-    try {
-        // Opened once, read-only: its provenance is read here, and the same
-        // source is the one attachResults() attaches.
-        std::unique_ptr<core::ResultsSource> source = infra::ProcessorWorkspaceSource::open(dir);
-        const core::ResultsProvenance provenance = source->provenance();
-        switch (core::decideAttachment(provenance, slidePath, scene, attachAnyway)) {
-        case core::AttachmentDecision::RefuseScene:
-            QMessageBox::warning(owner, title,
-                                 tr("This workspace holds results for scene %1 of its slide, but scene %2 is "
-                                    "open.\n\nWorkspace: %3")
-                                     .arg(provenance.scene)
-                                     .arg(scene)
-                                     .arg(QString::fromStdString(dir)));
+    // The automation path runs this same method; only the boxes are the menu's.
+    ResultsAttachResult result = owner->attachResultsWorkspace(dir, false);
+    if (result.outcome == ResultsAttachOutcome::SlideMoved) {
+        QMessageBox box(QMessageBox::Warning, title, result.message, QMessageBox::NoButton, owner);
+        QPushButton* attachButton = box.addButton(tr("Attach anyway"), QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != attachButton) {
             return;
-        case core::AttachmentDecision::WarnSlideMoved: {
-            QMessageBox box(QMessageBox::Warning, title,
-                            tr("This workspace was made from a slide at a different path. The slide may have "
-                               "moved since the run.\n\nWorkspace's slide: %1\nOpen slide: %2")
-                                .arg(QString::fromStdString(provenance.slidePath), QString::fromStdString(slidePath)),
-                            QMessageBox::NoButton, owner);
-            QPushButton* attachButton = box.addButton(tr("Attach anyway"), QMessageBox::AcceptRole);
-            box.addButton(QMessageBox::Cancel);
-            box.setDefaultButton(QMessageBox::Cancel);
-            box.exec();
-            if (box.clickedButton() != attachButton) {
-                return;
-            }
-            attachAnyway = slidePath;
-            break;
         }
-        case core::AttachmentDecision::Attach:
-            break;
-        }
-        // A slide open can complete inside the box's event loop.
+        // A slide open can complete inside the box's event loop, and the answer
+        // was about the slide that was open before it.
         if (!viewportWidget->isSlideOpen() || viewportWidget->currentFilePath() != slidePath
             || viewportWidget->currentSceneIndex() != scene) {
             return;
         }
-        attachResults(dir, sameWorkspace ? remembered->layers : std::vector<core::ResultsLayerView>{},
-                      std::move(source));
-    } catch (const core::ResultsError& e) {
-        QMessageBox::warning(owner, title, QString::fromUtf8(e.what()));
-        return;
+        result = owner->attachResultsWorkspace(dir, true);
     }
-    resultsAttachAnywayPath = attachAnyway;
-    saveResultsSettings();
-    resultsPanel->show();
-    resultsPanel->raise();
+    if (result.outcome != ResultsAttachOutcome::Attached) {
+        QMessageBox::warning(owner, title, result.message);
+    }
 }
 
-void MainWindow::Impl::reloadProcessingResults()
+std::optional<QString> MainWindow::Impl::reloadProcessingResults()
 {
     // No slide: the attachment belongs to the slide just closed and must not be
     // handed to the viewport again.
     if (!viewportWidget->isSlideOpen() || !results->attached()) {
-        return;
+        return std::nullopt;
     }
     try {
         results->reload();
     } catch (const core::ResultsError& e) {
         // reload() has detached; keep the attachment remembered.
         detachResults();
-        QMessageBox::warning(owner, tr("Processing Results"),
-                             tr("The processing results could not be reloaded and were closed:\n\n%1")
-                                 .arg(QString::fromUtf8(e.what())));
-        return;
+        return tr("The processing results could not be reloaded and were closed:\n\n%1")
+            .arg(QString::fromUtf8(e.what()));
     }
     // Set again after reload: it is what asks the service for the current view.
     viewportWidget->setResultsService(results.get());
     resultsPanel->scheduleRebuild();
     saveResultsSettings();
+    return std::nullopt;
 }
 
 void MainWindow::Impl::reattachResultsForOpenScene()
@@ -3729,7 +3666,12 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_impl->viewportWidget, &ViewportWidget::resultsSelectionChanged, this,
             [this]() { m_impl->resultsPanel->scheduleRefresh(); });
     connect(m_impl->resultsPanel, &ResultsPanel::reloadRequested, this,
-            [this]() { m_impl->reloadProcessingResults(); });
+            [this]() {
+                // The automation path runs this same code; the box is the tab's.
+                if (const std::optional<QString> problem = reloadResults()) {
+                    QMessageBox::warning(this, tr("Processing Results"), *problem);
+                }
+            });
     connect(m_impl->resultsPanel, &ResultsPanel::closeRequested, this,
             [this]() { m_impl->closeProcessingResults(); });
     connect(m_impl->resultsPanel, &ResultsPanel::layerViewChanged, this, [this]() {
@@ -3739,11 +3681,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_impl->resultsPanel, &ResultsPanel::layerViewPreviewed, this,
             [this]() { m_impl->viewportWidget->update(); });
     connect(m_impl->resultsPanel, &ResultsPanel::classColourChosen, this,
-            [this](const std::string& className, core::Color colour) {
-                m_impl->resultsSettings->setClassColour(className, colour);
-                m_impl->results->setClassColourOverrides(m_impl->resultsSettings->classColours());
-                m_impl->viewportWidget->update();
-            });
+            &MainWindow::setResultsClassColour);
 
     // The status bar names the active layer while a slide is open.
     const auto showActiveLayer = [this]() { m_impl->refreshActiveLayerLabel(); };
@@ -3752,6 +3690,8 @@ MainWindow::MainWindow(QWidget* parent)
         connect(m_impl->annotations.get(), signal, this, showActiveLayer);
     }
     connect(m_impl->annotations.get(), &app::AnnotationModel::activeLayerChanged, this, showActiveLayer);
+    connect(m_impl->annotations.get(), &app::AnnotationModel::layersChanged, this,
+            [this]() { m_impl->bumpRevision(); });
 
     // Whatever can change which annotation is selected, what shape it is, or
     // whether its layer is locked. Read-only is applyAnnotationAvailability's.
@@ -4080,6 +4020,225 @@ void MainWindow::openSlide(const std::string& path, const std::string& driverId)
     // The scene panel is populated, the loading overlay is hidden, and other
     // post-open UI updates run from the slideOpened/loadingFinished signal handlers.
     m_impl->viewportWidget->openSlide(path, driverId);
+}
+
+// ---------------------------------------------------------------- scripting surface
+
+void MainWindow::closeSlide()
+{
+    // A pending properties edit is committed by the aboutToCloseSlide
+    // listener, which the viewport's closeSlide() emits before it flushes.
+    m_impl->viewportWidget->closeSlide();
+    // Here and not on slideClosed, which every open emits too: a slide
+    // close detaches the processing results and keeps them remembered.
+    m_impl->detachResults();
+    m_impl->closeAction->setEnabled(false);
+    // Paired with closeAction at all four of its sites -- construction,
+    // here, a successful open and a failed one: the three exports belong
+    // to the open scene, so they live and die with it.
+    m_impl->exportCountsAction->setEnabled(false);
+    m_impl->exportMeasurementsAction->setEnabled(false);
+    m_impl->exportAnnotationsAction->setEnabled(false);
+    // Nothing is open now, so the title stops naming a slide. Done here
+    // and not from the slideClosed signal, which also fires at the start
+    // of every open: openSlide() sets the title before the viewport
+    // closes the previous slide, so clearing there would blank it for
+    // every open instead of only for a close. A stale title cost a whole
+    // session of group AC -- a correctly closed viewer read as a failed
+    // reopen.
+    setWindowTitle(kApplicationTitle);
+    // Reset the tool here rather than on the slideClosed signal, which
+    // also fires at the start of every open. Putting the viewer away is
+    // the one case where returning to Navigate is what the user meant.
+    m_impl->viewportWidget->setActiveTool(AnnotationTool::Pan);
+    m_impl->sceneThumbnailPanel->clear();
+    m_impl->associatedImagesPanel->clear();
+    // Both panels are empty now, so the memo of which file they hold
+    // has to go with them. The slideOpened handler skips the rebuild
+    // when the file has not changed -- without this, reopening the slide
+    // just closed left the Scenes panel blank for the rest of the
+    // session.
+    m_impl->lastOpenedFilePath.clear();
+    // Dock panel visibility intentionally preserved — user-controlled.
+}
+
+bool MainWindow::setScene(int index)
+{
+    // By value: openScene() assigns the string currentFilePath() refers to.
+    const std::string filePath = m_impl->viewportWidget->currentFilePath();
+    // The viewport keeps its path and scene list after a close; the memo of
+    // the file the panels hold does not survive one. Without it a command
+    // would reopen a slide the user has put away. isSlideOpen() is not the
+    // test: another scene may be picked while one is still loading.
+    if (filePath.empty() || m_impl->lastOpenedFilePath.empty()) {
+        return false;
+    }
+    if (index < 0 || static_cast<std::size_t>(index) >= m_impl->viewportWidget->slideInfo().scenes.size()) {
+        return false;
+    }
+    // The scene already on screen: nothing to open. Opening it
+    // anyway would return to RGB and re-fit, because only a
+    // reopen keeps the stain rendition and the view.
+    if (m_impl->viewportWidget->isSlideOpen() && !m_impl->viewportWidget->isAuxImageShown()
+        && index == m_impl->viewportWidget->currentSceneIndex()) {
+        return false;
+    }
+
+    m_impl->viewportWidget->openScene(filePath, index);
+    // Here and not in the panel's lambda: slideOpened moves the highlight only
+    // for a new file, so a scripted switch would leave it on the old scene.
+    m_impl->sceneThumbnailPanel->setActiveScene(index, false);
+    return true;
+}
+
+bool MainWindow::setZT(int z, int t)
+{
+    if (!m_impl->viewportWidget->isSlideOpen()) {
+        return false;
+    }
+    const core::SlideInfo& info = m_impl->viewportWidget->slideInfo();
+    if (z < 0 || z >= info.numZSlices || t < 0 || t >= info.numTFrames) {
+        return false;
+    }
+    m_impl->viewportWidget->setZSlice(z);
+    m_impl->viewportWidget->setTFrame(t);
+    // Emits nothing back: the widget only reports what the user drags.
+    m_impl->ztNavigationWidget->setCurrentValues(z, t);
+    return true;
+}
+
+void MainWindow::applyChannelSettings(const std::vector<core::ChannelInfo>& channels)
+{
+    // Through the panel, whose signal is already wired to the viewport, so the
+    // rows and the image cannot show different settings.
+    m_impl->channelMixerPanel->applyChannelSettings(channels);
+}
+
+MainWindow::ResultsAttachResult MainWindow::attachResultsWorkspace(const std::string& dir, bool attachAnyway)
+{
+    ViewportWidget* viewportWidget = m_impl->viewportWidget;
+    if (!viewportWidget->isSlideOpen() || viewportWidget->isAuxImageShown()) {
+        return {ResultsAttachOutcome::Failed, tr("No slide scene is open.")};
+    }
+    // Asked before the open, whose own refusal (worded the same) could not be
+    // told from a store that is there and cannot be read.
+    if (!QFileInfo(QDir(QString::fromStdString(dir)).filePath(QStringLiteral("workspace.store"))).isFile()) {
+        return {ResultsAttachOutcome::NotFound, QString::fromStdString("no workspace.store in " + dir)};
+    }
+    const std::string slidePath = viewportWidget->currentFilePath();
+    const int scene = viewportWidget->currentSceneIndex();
+    const std::string slideId = viewportWidget->currentSlideId();
+
+    std::optional<core::ResultsAttachmentSettings> remembered;
+    if (!slideId.empty()) {
+        remembered = m_impl->resultsSettings->find(slideId, scene);
+    }
+    // A remembered "Attach anyway" and remembered views count only for the
+    // same workspace folder.
+    const bool sameWorkspace = remembered && core::sameSlidePath(remembered->workspacePath, dir);
+    std::string attachAnywayPath = sameWorkspace ? remembered->attachAnywaySlidePath : std::string();
+
+    try {
+        // Opened once, read-only: its provenance is read here, and the same
+        // source is the one attachResults() attaches.
+        std::unique_ptr<core::ResultsSource> source = infra::ProcessorWorkspaceSource::open(dir);
+        const core::ResultsProvenance provenance = source->provenance();
+        switch (core::decideAttachment(provenance, slidePath, scene, attachAnywayPath)) {
+        case core::AttachmentDecision::RefuseScene:
+            return {ResultsAttachOutcome::RefusedScene,
+                    tr("This workspace holds results for scene %1 of its slide, but scene %2 is "
+                       "open.\n\nWorkspace: %3")
+                        .arg(provenance.scene)
+                        .arg(scene)
+                        .arg(QString::fromStdString(dir))};
+        case core::AttachmentDecision::WarnSlideMoved:
+            if (!attachAnyway) {
+                return {ResultsAttachOutcome::SlideMoved,
+                        tr("This workspace was made from a slide at a different path. The slide may have "
+                           "moved since the run.\n\nWorkspace's slide: %1\nOpen slide: %2")
+                            .arg(QString::fromStdString(provenance.slidePath), QString::fromStdString(slidePath))};
+            }
+            attachAnywayPath = slidePath;
+            break;
+        case core::AttachmentDecision::Attach:
+            break;
+        }
+        m_impl->attachResults(dir, sameWorkspace ? remembered->layers : std::vector<core::ResultsLayerView>{},
+                              std::move(source));
+    } catch (const core::ResultsError& e) {
+        return {ResultsAttachOutcome::Failed, QString::fromUtf8(e.what())};
+    }
+    m_impl->resultsAttachAnywayPath = attachAnywayPath;
+    m_impl->saveResultsSettings();
+    m_impl->resultsPanel->show();
+    m_impl->resultsPanel->raise();
+    return {ResultsAttachOutcome::Attached, QString()};
+}
+
+void MainWindow::closeResults()
+{
+    m_impl->closeProcessingResults();
+}
+
+std::optional<QString> MainWindow::reloadResults()
+{
+    return m_impl->reloadProcessingResults();
+}
+
+void MainWindow::setResultsLayerView(int layer, const core::ResultsLayerView& view)
+{
+    // No slide: an attachment still held belongs to the slide just closed, and
+    // nothing may act on it, as in closeProcessingResults().
+    if (!m_impl->viewportWidget->isSlideOpen()) {
+        return;
+    }
+    m_impl->results->setLayerView(layer, view);
+    m_impl->saveResultsSettings();
+    m_impl->viewportWidget->update();
+    m_impl->resultsPanel->scheduleRebuild();
+}
+
+void MainWindow::setResultsClassColour(const std::string& className, core::Color colour)
+{
+    m_impl->resultsSettings->setClassColour(className, colour);
+    m_impl->results->setClassColourOverrides(m_impl->resultsSettings->classColours());
+    m_impl->viewportWidget->update();
+    m_impl->resultsPanel->scheduleRebuild();
+}
+
+core::Calibration MainWindow::calibration() const
+{
+    return m_impl->currentCalibration;
+}
+
+std::string MainWindow::resultsWorkspacePath() const
+{
+    return m_impl->resultsWorkspacePath;
+}
+
+ViewportWidget& MainWindow::viewport()
+{
+    return *m_impl->viewportWidget;
+}
+
+app::AnnotationModel& MainWindow::annotationModel()
+{
+    return *m_impl->annotations;
+}
+
+app::ResultsOverlayService& MainWindow::resultsService()
+{
+    return *m_impl->results;
+}
+
+bool MainWindow::slideLoadInFlight() const
+{
+    return m_impl->slideLoadInFlight;
+}
+
+quint64 MainWindow::stateRevision() const
+{
+    return m_impl->revision;
 }
 
 void MainWindow::onColorManagementToggled(bool enabled)
