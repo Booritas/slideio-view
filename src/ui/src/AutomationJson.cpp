@@ -22,6 +22,8 @@ namespace
 constexpr double kMaxNavigateMargin = 0.45;
 constexpr double kMaxChannelIntensity = 4.0;
 constexpr qsizetype kMaxLoggedStringLength = 200;
+constexpr qsizetype kMaxLoggedArrayItems = 32;
+constexpr qsizetype kMaxLoggedParamsBytes = 2000;
 
 using jsonrpc::CommandError;
 
@@ -59,8 +61,12 @@ QJsonValue elided(const QJsonValue& value)
         return elided(value.toObject());
     }
     if (value.isArray()) {
+        const QJsonArray array = value.toArray();
+        if (array.size() > kMaxLoggedArrayItems) {
+            return QStringLiteral("<%1 items>").arg(array.size());
+        }
         QJsonArray items;
-        for (const QJsonValue& item : value.toArray()) {
+        for (const QJsonValue& item : array) {
             items.append(elided(item));
         }
         return items;
@@ -699,7 +705,34 @@ jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLa
 
 QByteArray elideParamsForLog(const QJsonObject& params)
 {
-    return QJsonDocument(elided(params)).toJson(QJsonDocument::Compact);
+    QByteArray json = QJsonDocument(elided(params)).toJson(QJsonDocument::Compact);
+    if (json.size() > kMaxLoggedParamsBytes) {
+        const QByteArray marker = QStringLiteral("\u2026").toUtf8();
+        qsizetype end = kMaxLoggedParamsBytes - marker.size();
+        // Back to the first byte of a character, so none is cut in half.
+        while (end > 0 && (static_cast<unsigned char>(json[end]) & 0xC0) == 0x80) {
+            --end;
+        }
+        json.truncate(end);
+        json += marker;
+    }
+    return json;
+}
+
+QString elideMethodForLog(const QString& method)
+{
+    if (method.size() > kMaxLoggedStringLength) {
+        return byteCountText(method);
+    }
+    QString text = method;
+    for (QChar& character : text) {
+        const QChar::Category category = character.category();
+        if (category == QChar::Other_Control || category == QChar::Separator_Line
+            || category == QChar::Separator_Paragraph) {
+            character = QLatin1Char('?');
+        }
+    }
+    return text;
 }
 
 } // namespace slideio::viewer::ui
