@@ -1,5 +1,7 @@
 #include "slideio/viewer/core/AnnotationMeasurement.h"
 
+#include "RingBox.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -417,12 +419,27 @@ std::string formatArea(double value, MeasurementUnits units)
 
 bool ringsCross(const Ring& first, const Ring& second)
 {
+    if (first.empty() || second.empty()) {
+        return false;
+    }
+    // Edges whose boxes are apart share no point, so only the rest are tested.
+    const RingBox secondBox = boxOf(second);
+    if (!boxesOverlap(boxOf(first), secondBox)) {
+        return false;
+    }
     for (std::size_t i = 0; i < first.size(); ++i) {
         const PointF a = first[i];
         const PointF b = first[(i + 1) % first.size()];
+        const RingBox edgeBox = boxOf(a, b);
+        if (!boxesOverlap(edgeBox, secondBox)) {
+            continue;
+        }
         for (std::size_t j = 0; j < second.size(); ++j) {
             const PointF c = second[j];
             const PointF d = second[(j + 1) % second.size()];
+            if (!boxesOverlap(edgeBox, boxOf(c, d))) {
+                continue;
+            }
             const SegmentSides sides = segmentSides(a, b, c, d);
             if (crossProperly(sides) || overlapAlongLine(sides, a, b, c, d)) {
                 return true;

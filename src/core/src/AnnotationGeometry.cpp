@@ -1,5 +1,7 @@
 #include "slideio/viewer/core/AnnotationGeometry.h"
 
+#include "RingBox.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -657,6 +659,25 @@ bool sameRingSet(const RingSet& a, const RingSet& b)
 
 bool ringsNested(const Ring& outer, const std::vector<Ring>& holes)
 {
+    if (holes.empty()) {
+        return true;
+    }
+    if (outer.empty() || std::any_of(holes.begin(), holes.end(), [](const Ring& hole) { return hole.empty(); })) {
+        return false;
+    }
+    // The vertex tests are quadratic, and a tissue outline can have thousands
+    // of holes. Boxes settle most of it: a hole reaching past the outer ring's
+    // box has a vertex outside, and holes whose boxes are apart hold no part
+    // of each other.
+    const RingBox outerBox = boxOf(outer);
+    std::vector<RingBox> boxes;
+    boxes.reserve(holes.size());
+    for (const Ring& hole : holes) {
+        boxes.push_back(boxOf(hole));
+        if (!boxContains(outerBox, boxes.back())) {
+            return false;
+        }
+    }
     for (std::size_t i = 0; i < holes.size(); ++i) {
         const RingSides inOuter = sidesOf(holes[i], outer);
         if (inOuter.anyOutside || !inOuter.anyVertexInside) {
@@ -664,12 +685,14 @@ bool ringsNested(const Ring& outer, const std::vector<Ring>& holes)
         }
         const bool coversOuterVertex = std::any_of(
             outer.begin(), outer.end(),
-            [&](const PointF& vertex) { return sideOf(holes[i], vertex) == RingSide::Inside; });
+            [&](const PointF& vertex) {
+                return boxContains(boxes[i], boxOf(vertex, vertex)) && sideOf(holes[i], vertex) == RingSide::Inside;
+            });
         if (coversOuterVertex) {
             return false;
         }
         for (std::size_t j = 0; j < holes.size(); ++j) {
-            if (j != i && sidesOf(holes[i], holes[j]).anyInside) {
+            if (j != i && boxesOverlap(boxes[i], boxes[j]) && sidesOf(holes[i], holes[j]).anyInside) {
                 return false;
             }
         }
