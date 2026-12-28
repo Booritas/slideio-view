@@ -18,9 +18,9 @@ constexpr double kBrushStepFactor = 1.2;
 constexpr int kWandToleranceStep = 5;
 constexpr const char* kContext = "AnnotationRegionInteraction";
 
-StrokeTargetDecision refused(const QString& reason)
+StrokeTargetDecision refused(const QString& reason, bool pans = false)
 {
-    return {StrokeTarget::Refused, reason};
+    return {StrokeTarget::Refused, reason, pans};
 }
 
 } // namespace
@@ -53,9 +53,9 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
 
     if (candidate && aimed) {
         if (!selectedLayerRefusal.isEmpty()) {
-            return refused(selectedLayerRefusal);
+            return refused(selectedLayerRefusal, /*pans=*/true);
         }
-        return {StrokeTarget::EditSelected, QString()};
+        return {StrokeTarget::EditSelected, QString(), false};
     }
 
     // A subtract has nothing to make, so without a target it says how to get one.

@@ -170,3 +170,31 @@ TEST_CASE("a refused addition is not described as erasing", "[ui][AnnotationRegi
     CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false)
           == "That does not touch the selected shape; a shape is one piece.");
 }
+
+TEST_CASE("a press refused by the selected shape's layer pans", "[ui][AnnotationRegionInteraction]")
+{
+    const core::Annotation shape = square();
+    const auto decision = regionStrokeTarget(&shape, true, QString("The layer is locked."), Qt::NoModifier);
+    REQUIRE(decision.target == StrokeTarget::Refused);
+    CHECK(decision.pansWhenRefused);
+}
+
+TEST_CASE("an erase with no target does not pan", "[ui][AnnotationRegionInteraction]")
+{
+    // On a locked layer too: outside the shape, the lock is not what refused it.
+    const core::Annotation shape = square();
+    const auto none = regionStrokeTarget(nullptr, false, QString(), Qt::AltModifier);
+    REQUIRE(none.target == StrokeTarget::Refused);
+    CHECK_FALSE(none.pansWhenRefused);
+    const auto outside = regionStrokeTarget(&shape, false, QString("The layer is locked."), Qt::AltModifier);
+    REQUIRE(outside.target == StrokeTarget::Refused);
+    CHECK_FALSE(outside.pansWhenRefused);
+}
+
+TEST_CASE("a press on a shape that crosses itself does not pan", "[ui][AnnotationRegionInteraction]")
+{
+    const core::Annotation shape = bowTie();
+    const auto decision = regionStrokeTarget(&shape, true, QString("The layer is locked."), Qt::NoModifier);
+    REQUIRE(decision.target == StrokeTarget::Refused);
+    CHECK_FALSE(decision.pansWhenRefused);
+}
