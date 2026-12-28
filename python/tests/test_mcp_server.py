@@ -82,6 +82,10 @@ def call(session: ViewerSession, name: str, arguments: dict | None = None):
     return asyncio.run(session.call_tool(name, arguments or {}))
 
 
+def sent_methods(transport) -> list[str]:
+    return [json.loads(line)["method"] for line in transport.written]
+
+
 def sent_params(transport, index: int = -1) -> dict:
     return json.loads(transport.written[index])["params"]
 
@@ -155,13 +159,120 @@ def test_an_explicit_expected_revision_is_kept(fake):
     assert sent_params(fake) == {"expectedRevision": 3}
 
 
-@pytest.mark.parametrize(("flag", "revision"), [(False, 5), (True, None)])
-def test_only_if_unmoved_is_stripped_when_it_has_no_effect(fake, flag, revision):
+def test_only_if_unmoved_false_is_stripped(fake):
     fake.replies.append(result({}))
     session = session_over(fake)
-    session.last_revision = revision
-    call(session, "viewer_view_navigate", {"only_if_unmoved": flag})
+    session.last_revision = 5
+    call(session, "viewer_view_navigate", {"only_if_unmoved": False})
     assert sent_params(fake) == {}
+
+
+def test_only_if_unmoved_reads_the_state_when_no_revision_is_known(fake):
+    fake.replies.append(result({"revision": 4}))
+    fake.replies.append(result({"revision": 5}, request_id=2))
+    session = session_over(fake)
+    call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+    assert sent_methods(fake) == ["viewer.state", "view.navigate"]
+    assert sent_params(fake) == {"expectedRevision": 4, "z": 0}
+    assert session.last_revision == 5
+
+
+def test_only_if_unmoved_does_nothing_when_no_revision_can_be_read(fake):
+    fake.replies.append(result({}))
+    with pytest.raises(ToolCallError, match="nothing was done"):
+        call(session_over(fake), "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+    assert sent_methods(fake) == ["viewer.state"]
+
+
+class Viewer:
+    """A client of a viewer that raises its revision as the real one does."""
+
+    def __init__(self, revision: int = 10) -> None:
+        self.revision = revision
+        self.refusal: ViewerError | None = None
+        self.raise_by = 2  # one command may raise the revision more than once
+
+    def call(self, method, *, timeout, **params):
+        if method in ("viewer.state", "view.get"):
+            return {"revision": self.revision}
+        if method == "view.navigate":
+            if params.get("expectedRevision", self.revision) != self.revision:
+                raise ViewerError(1007, "StaleContext", "changed", {"revision": self.revision})
+            self.revision += 1
+            return {"revision": self.revision}
+        self.revision += self.raise_by
+        if self.refusal is not None:
+            raise self.refusal
+        return {}
+
+
+RAISING_TOOLS = [
+    "viewer_slide_open",
+    "viewer_slide_set_scene",
+    "viewer_channels_set",
+    "viewer_layers_set",
+    "viewer_layers_set_active",
+    "viewer_results_open",
+    "viewer_results_close",
+    "viewer_results_reload",
+]
+
+
+@pytest.mark.parametrize("tool", RAISING_TOOLS)
+@pytest.mark.parametrize("look_first", [True, False])
+def test_a_guarded_navigate_passes_after_the_agents_own_command(tool, look_first):
+    session = ViewerSession(Viewer(), no_reconnect)
+    if look_first:
+        call(session, "viewer_view_get")
+    call(session, tool)
+    call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+
+
+@pytest.mark.parametrize("tool", RAISING_TOOLS)
+def test_a_move_by_the_user_after_the_command_is_stale(tool):
+    viewer = Viewer()
+    session = ViewerSession(viewer, no_reconnect)
+    call(session, tool)
+    viewer.revision += 1
+    with pytest.raises(ToolCallError, match="^StaleContext"):
+        call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+
+
+@pytest.mark.parametrize("tool", RAISING_TOOLS)
+def test_a_move_by_the_user_before_the_command_is_stale_unless_the_view_is_new(tool):
+    viewer = Viewer()
+    session = ViewerSession(viewer, no_reconnect)
+    call(session, "viewer_view_get")
+    viewer.revision += 1
+    call(session, tool)
+    if tool in ("viewer_slide_open", "viewer_slide_set_scene"):
+        call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+    else:
+        with pytest.raises(ToolCallError, match="^StaleContext"):
+            call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+
+
+def test_a_failed_command_of_the_agent_is_not_a_move_by_the_user():
+    viewer = Viewer()
+    viewer.refusal = ViewerError(1004, "Failed", "cannot be read")
+    session = ViewerSession(viewer, no_reconnect)
+    call(session, "viewer_view_get")
+    with pytest.raises(ToolCallError, match="^Failed"):
+        call(session, "viewer_results_open")
+    call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
+
+
+def test_a_refused_open_does_not_hide_a_move_by_the_user():
+    viewer = Viewer()
+    viewer.refusal = ViewerError(1001, "Busy", "opening a slide")
+    viewer.raise_by = 0
+    session = ViewerSession(viewer, no_reconnect)
+    call(session, "viewer_view_get")
+    viewer.revision += 1
+    with pytest.raises(ToolCallError, match="^Busy"):
+        call(session, "viewer_slide_open")
+    with pytest.raises(ToolCallError, match="^StaleContext"):
+        call(session, "viewer_view_navigate", {"only_if_unmoved": True, "z": 0})
 
 
 def test_only_if_unmoved_is_passed_on_to_commands_that_do_not_have_it(fake):
@@ -215,16 +326,16 @@ def test_slow_commands_get_a_longer_timeout(tool, arguments, timeout):
 
     class Client:
         def call(self, method, *, timeout, **params):
-            seen.append(timeout)
+            if method == command_name(tool):  # and not the state reads around it
+                seen.append(timeout)
             return {}
 
     asyncio.run(ViewerSession(Client(), no_reconnect).call_tool(tool, arguments))
     assert seen == [timeout]
 
 
-@pytest.mark.parametrize("failure", [ConnectionError("gone"), TimeoutError("late"), OSError("broken")])
-def test_transport_failure_reconnects_and_retries_once(fake, failure):
-    lost = LostTransport(failure)
+def test_a_lost_connection_reconnects_and_retries_once(fake):
+    lost = LostTransport(ConnectionError("gone"))
     fake.replies.append(result({"revision": 2}))
     session = session_over(lost, lambda: ViewerClient(fake))
     (text,) = call(session, "viewer_view_navigate", {"z": 1})
@@ -232,6 +343,16 @@ def test_transport_failure_reconnects_and_retries_once(fake, failure):
     assert lost.closed
     assert (len(lost.written), len(fake.written)) == (1, 1)
     assert sent_params(lost) == sent_params(fake) == {"z": 1}
+
+
+def test_a_missing_reply_is_reported_and_not_retried():
+    """The viewer may still be running the command, so a second one would run twice."""
+    silent = LostTransport(TimeoutError("no reply within 30 s"))
+    with pytest.raises(ToolCallError, match="^TimeoutError: no reply within 30 s") as caught:
+        call(session_over(silent), "viewer_view_navigate", {"z": 1})
+    assert "not repeated" in str(caught.value)
+    assert len(silent.written) == 1
+    assert not silent.closed
 
 
 def test_an_error_of_the_retried_call_says_it_may_have_run_before(fake):
@@ -305,7 +426,8 @@ def test_concurrent_calls_do_not_share_the_client():
 def test_serve_marks_a_viewer_error_as_an_error_result(fake, monkeypatch):
     """Through the SDK's own client, joined to the server in memory."""
     fake.replies.append(error(1001, "A dialog is open", {"name": "Busy", "detail": "Preferences"}))
-    fake.replies.append(result({"png": "iVBORw0=", "revision": 1}, request_id=2))
+    fake.replies.append(result({"revision": 1}, request_id=2))  # viewer.state, for only_if_unmoved
+    fake.replies.append(result({"png": "iVBORw0=", "revision": 1}, request_id=3))
     session = session_over(fake)
 
     async def talk():
@@ -347,8 +469,12 @@ def test_reconnect_never_leaves_the_first_viewer(tmp_path, monkeypatch, fake, ar
     def refuse_launch(*_):
         raise AssertionError("must not launch a viewer")
 
+    def lose_the_connection(timeout):
+        raise ConnectionError("the viewer closed the connection")
+
     async def serve(session, tools):
         (tmp_path / "101.json").unlink()
+        fake.read_line = lose_the_connection
         if other_running:
             write_instance(tmp_path, 202)
         with pytest.raises(ToolCallError, match="^NoViewer: no viewer with pid 101"):

@@ -19,6 +19,9 @@ Back the viewer's settings up first (on Windows
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import json
 import os
 import struct
 import subprocess
@@ -31,6 +34,7 @@ from typing import Any
 import pytest
 
 from slideio_viewer import ViewerClient, ViewerError, connect, list_instances
+from slideio_viewer.mcp_server import ToolCallError, ViewerSession
 
 pytestmark = pytest.mark.live
 
@@ -292,6 +296,28 @@ def test_au9_results_attach_and_detach(viewer: ViewerClient) -> None:
 
     viewer.call("results.close")
     assert viewer.call("viewer.state")["results"]["attached"] is False
+
+
+@pytest.mark.usefixtures("results_put_back")
+def test_a_guarded_navigate_follows_the_agents_own_results(
+    viewer: ViewerClient, viewer_pid: int, test_slide: dict[str, Any]
+) -> None:
+    """Spec section 6: the agent attaches its results and shows a region, unless the user moved the view."""
+    session = ViewerSession(viewer, functools.partial(connect, instance=viewer_pid))
+
+    def tool(name: str, **arguments: Any) -> dict[str, Any]:
+        return json.loads(asyncio.run(session.call_tool(name, arguments))[-1].text)
+
+    viewer.call("results.close")
+    tool("viewer_view_get")
+    assert tool("viewer_results_open", workspace=_required("SLIDEIO_VIEWER_TEST_WORKSPACE"))["attached"] is True
+    rect = _central_rect(test_slide, 0.25)
+    moved = tool("viewer_view_navigate", rect=rect, only_if_unmoved=True)
+    assert moved["center"]["x"] == pytest.approx(test_slide["width"] / 2)
+
+    viewer.call("view.fit")  # past the session, as a move by the user is
+    with pytest.raises(ToolCallError, match="^StaleContext"):
+        tool("viewer_view_navigate", rect=rect, only_if_unmoved=True)
 
 
 def test_open_is_refused_while_another_open_runs(viewer: ViewerClient, viewer_pid: int) -> None:

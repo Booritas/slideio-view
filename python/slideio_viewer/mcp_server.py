@@ -34,12 +34,28 @@ _LOG = logging.getLogger(__name__)
 _TOOL_PREFIX = "viewer_"
 _ONLY_IF_UNMOVED = "only_if_unmoved"
 _GUARDED_COMMANDS = frozenset({"view.navigate", "view.snapshot"})
+# These may raise the viewer's revision without reporting the new one.
+_REVISION_RAISING_COMMANDS = frozenset(
+    {
+        "slide.open",
+        "slide.set_scene",
+        "channels.set",
+        "layers.set",
+        "layers.set_active",
+        "results.open",
+        "results.close",
+        "results.reload",
+    }
+)
+# After these the view is a new one, whatever the user did to the last.
+_NEW_VIEW_COMMANDS = frozenset({"slide.open", "slide.set_scene"})
 _SLOW_COMMANDS = frozenset({"slide.open", "results.open"})
 _SLOW_TIMEOUT_SECONDS = 120.0
 _TIMEOUT_SECONDS = 30.0
 _MAX_EXTRA_WAIT_SECONDS = 120.0
 
 _RETRIED_NOTE = "The command was retried after a lost connection and may already have run once."
+_NO_REPLY_NOTE = "The command was not repeated: it may still be running or may have run. Check viewer_viewer_state."
 
 _PHI_NOTICE = (
     "Snapshots may contain protected health information (PHI). They are sent to the MCP client and from there to "
@@ -98,7 +114,8 @@ class ViewerSession:
 
     ``reconnect`` makes a new client after the connection was lost. It must reach
     the same viewer: another one may show another patient's slide.
-    ``last_revision`` is the viewer state the agent last heard of.
+    ``last_revision`` is the viewer state the agent last heard of, or made by a
+    command of its own. A change by the user leaves it behind.
     """
 
     def __init__(self, client: ViewerClient, reconnect: Callable[[], ViewerClient]) -> None:
@@ -126,31 +143,82 @@ class ViewerSession:
         return content
 
     def _run(self, command: str, params: dict[str, Any]) -> Any:
-        if command in _GUARDED_COMMANDS and params.pop(_ONLY_IF_UNMOVED, False) and self.last_revision is not None:
-            params.setdefault("expectedRevision", self.last_revision)
+        if command in _GUARDED_COMMANDS and params.pop(_ONLY_IF_UNMOVED, False) and "expectedRevision" not in params:
+            params["expectedRevision"] = self._known_revision()
+        if command in _REVISION_RAISING_COMMANDS:
+            result = self._run_tracked(command, params)
+        else:
+            result = self._call(command, params)
+        self._remember_revision(result)
+        return result
+
+    def _known_revision(self) -> int:
+        """The last revision, or the current one when the agent has not heard of any yet."""
+        if self.last_revision is None:
+            self._remember_revision(self._call("viewer.state", {}))
+        if self.last_revision is None:
+            raise ToolCallError("The viewer did not report its revision, so nothing was done.")
+        return self.last_revision
+
+    def _run_tracked(self, command: str, params: dict[str, Any]) -> Any:
+        """Run a command and take over the revision it leads to, unless the user changed something before it.
+
+        A change the user makes while the command runs cannot be told from the
+        command's own.
+        """
+        before = self._read_revision()
+        expected = self.last_revision is None or before == self.last_revision
+        try:
+            result = self._call(command, params)
+            expected = expected or command in _NEW_VIEW_COMMANDS
+        finally:  # a command that fails can have changed something too
+            after = self._read_revision()
+            if expected and after is not None:
+                self.last_revision = after
+        return result
+
+    def _read_revision(self) -> int | None:
+        """The viewer's current revision, or ``None`` when it cannot be read."""
+        try:
+            return _revision_of(self._client.call("viewer.state", timeout=_TIMEOUT_SECONDS))
+        except (ViewerError, OSError) as error:
+            _LOG.warning("viewer.state: %s", error)
+            return None
+
+    def _call(self, command: str, params: dict[str, Any]) -> Any:
+        """Call the viewer, once more on a new connection when the first was lost.
+
+        A missing reply is not a lost connection: the command may still be
+        running, and sending it again would run it twice.
+        """
         timeout = _timeout_for(command, params)
         retried = False
         try:
             try:
-                result = self._client.call(command, timeout=timeout, **params)
-            except OSError as error:  # ConnectionError and TimeoutError included
+                return self._client.call(command, timeout=timeout, **params)
+            except ConnectionError as error:
                 _LOG.warning("%s: %s; reconnecting to retry it once", command, error)
                 self._client.close()
                 self._client = self._reconnect()
                 retried = True
-                result = self._client.call(command, timeout=timeout, **params)
+                return self._client.call(command, timeout=timeout, **params)
         except (ViewerError, OSError) as error:
             if isinstance(error, ViewerError):
                 self._remember_revision(error.data)
             text = _describe(error)
+            if isinstance(error, TimeoutError):
+                text = f"{text}\n{_NO_REPLY_NOTE}"
             raise ToolCallError(f"{text}\n{_RETRIED_NOTE}" if retried else text) from error
-        self._remember_revision(result)
-        return result
 
     def _remember_revision(self, value: Any) -> None:
-        revision = value.get("revision") if isinstance(value, dict) else None
-        if isinstance(revision, int) and not isinstance(revision, bool):
+        revision = _revision_of(value)
+        if revision is not None:
             self.last_revision = revision
+
+
+def _revision_of(value: Any) -> int | None:
+    revision = value.get("revision") if isinstance(value, dict) else None
+    return revision if isinstance(revision, int) and not isinstance(revision, bool) else None
 
 
 def _timeout_for(command: str, params: dict[str, Any]) -> float:
