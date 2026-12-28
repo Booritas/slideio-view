@@ -11,6 +11,7 @@ $required = @(
     "bin\Qt6Gui$suffix.dll",
     "bin\Qt6Widgets$suffix.dll",
     "bin\Qt6OpenGLWidgets$suffix.dll",
+    "bin\Qt6Network$suffix.dll",
     "bin\qt.conf",
     "plugins\platforms\qwindows$suffix.dll"
 )
