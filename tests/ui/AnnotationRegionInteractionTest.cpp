@@ -138,6 +138,9 @@ TEST_CASE("wandDeviceRect never leaves the framebuffer", "[ui][AnnotationRegionI
     const QRect corner = wandWindow(QPoint(1200, 900), QSize(1201, 901));
     REQUIRE(corner == QRect(945, 645, 256, 256));
     const QRect device = wandDeviceRect(corner, 1.5, QSize(1801, 1351));
+    // 1417.5 and 967.5: rounded, not truncated.
+    CHECK(device.x() == 1418);
+    CHECK(device.y() == 968);
     CHECK(device.x() + device.width() == 1801);
     CHECK(device.y() + device.height() == 1351);
     CHECK(wandDeviceRect(QRect(), 1.5, QSize(1801, 1351)).isEmpty());
@@ -149,6 +152,8 @@ TEST_CASE("wandSeedInWindow finds the pixel under the cursor", "[ui][AnnotationR
     CHECK(wandSeedInWindow(QPoint(500, 400), QRect(372, 272, 256, 256), 1.0) == QPoint(128, 128));
     CHECK(wandSeedInWindow(QPoint(500, 400), QRect(558, 408, 384, 384), 1.5) == QPoint(192, 192));
     CHECK(wandSeedInWindow(QPoint(500, 400), QRect(744, 544, 512, 512), 2.0) == QPoint(256, 256));
+    // 1798.5 and 1348.5: rounded, not truncated.
+    CHECK(wandSeedInWindow(QPoint(1199, 899), QRect(1418, 968, 383, 383), 1.5) == QPoint(381, 381));
 }
 
 TEST_CASE("wandSeedInWindow stays inside at the window's edge", "[ui][AnnotationRegionInteraction]")
