@@ -3788,10 +3788,24 @@ void ViewportWidget::serveWandRequest()
     if (!device.isEmpty()) {
         std::vector<std::uint8_t> rgba(static_cast<std::size_t>(device.width()) * device.height() * 4);
         m_impl->gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        // Errors left by the tile passes are not this read's. Bounded, because
+        // a lost context can report one for ever.
+        for (int i = 0; i < 16 && m_impl->gl->glGetError() != GL_NO_ERROR; ++i) {
+        }
         // OpenGL counts rows from the bottom.
         m_impl->gl->glReadPixels(device.x(), framebuffer.height() - device.y() - device.height(), device.width(),
                                  device.height(), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        const GLenum readError = m_impl->gl->glGetError();
         m_impl->gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        if (readError != GL_NO_ERROR) {
+            // The buffer is still all zeros, one colour, which the wand would
+            // select whole.
+            spdlog::warn("wand: reading the frame back failed with OpenGL error 0x{:04x}; sample skipped", readError);
+            if (m_impl->regionStroke.releasePending) {
+                commitRegionStroke();
+            }
+            return;
+        }
 
         const std::vector<std::uint8_t> rgb = wandPixels(rgba, device.size());
         const QPoint seed = wandSeedInWindow(request.seed, device, dpr);
@@ -6001,11 +6015,15 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
         QOpenGLWidget::mousePressEvent(event);
         return;
     }
-    // A wand click whose frame has not come yet. Painted now, because starting
+    // A wand click whose frame has not come yet. Served now, because starting
     // another stroke would replace it and what this press lands on may depend
-    // on it; the commit is for a widget that cannot paint.
+    // on it. grabFramebuffer() for its side effect: it always runs paintGL,
+    // where repaint() may be put off to the next refresh. Reading the last
+    // frame instead would not do: the annotations are already painted on it.
+    // The commit is for a widget that cannot render at all.
     if (m_impl->regionStroke.active) {
-        repaint();
+        (void)grabFramebuffer();
+        doneCurrent();
         commitRegionStroke();
     }
 
