@@ -3,6 +3,7 @@
 #include "slideio/viewer/core/AnnotationMeasurement.h"
 #include "slideio/viewer/core/AnnotationRegion.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -93,6 +94,14 @@ void requireMeasuredArea(const RingSet& rings, double expected)
     REQUIRE_FALSE(metrics.selfIntersecting);
     REQUIRE(metrics.area.has_value());
     REQUIRE(std::abs(*metrics.area - expected) < 1e-6);
+}
+
+// Encloses two parts that meet at (10,2), in the middle of its edge from (2,2) to (18,2). Each has area 56.
+PolygonGeometry touchingItself()
+{
+    return PolygonGeometry{{PointF{2, 2}, PointF{18, 2}, PointF{18, 10}, PointF{12, 10}, PointF{10, 2}, PointF{8, 10},
+                            PointF{2, 10}},
+                           true};
 }
 
 } // namespace
@@ -332,6 +341,81 @@ TEST_CASE("a pinched hole around an island is WouldSplit", "[core][AnnotationReg
         rings = *edit.rings;
     }
     requireRefusal(regionDifference(rings, square(3, 3, 1)), RegionRefusal::WouldSplit);
+}
+
+// Erasing six cells and a triangle leaves the triangle (4,1) (4,2) (4.67,2) inside the hole, joined to the rest at
+// (4,1) only. Clipper returns one hole passing through that point twice, one loop inside the other.
+TEST_CASE("a pinched hole whose loops are one inside the other is WouldSplit", "[core][AnnotationRegion]")
+{
+    const RingSet base{square(0, 0, 8).vertices,
+                       {Ring{PointF{1, 1}, PointF{4, 1}, PointF{4, 2}, PointF{6, 2}, PointF{6, 4}, PointF{1, 4}}}};
+    const PolygonGeometry triangle{{PointF{4, 1}, PointF{6, 2}, PointF{6, 4}}, true};
+    requireRefusal(regionDifference(base, triangle), RegionRefusal::WouldSplit);
+}
+
+// Clipper returns the hole as one ring with (10,2) in only one of the two places it passes through.
+TEST_CASE("a hole touching itself in the middle of an edge becomes two", "[core][AnnotationRegion]")
+{
+    const RegionEdit edit = regionDifference(solid(square(0, 0, 20)), touchingItself());
+    requireAccepted(edit, 2);
+    REQUIRE(hasVertex(edit.rings->holes[0], {10, 2}));
+    REQUIRE(hasVertex(edit.rings->holes[1], {10, 2}));
+    requireMeasuredArea(*edit.rings, 288.0);
+
+    requireRefusal(regionDifference(*edit.rings, disc({50, 50}, 2)), RegionRefusal::NoChange);
+    const RegionEdit further = regionDifference(*edit.rings, square(16, 16, 1));
+    requireAccepted(further, 3);
+    requireMeasuredArea(*further.rings, 287.0);
+}
+
+TEST_CASE("a hole touching itself mid-edge is accepted while another touches the outer ring",
+          "[core][AnnotationRegion]")
+{
+    const Ring diamond{PointF{0, 15}, PointF{1, 14}, PointF{2, 15}, PointF{1, 16}};
+    const RegionEdit edit = regionDifference(RingSet{square(0, 0, 20).vertices, {diamond}}, touchingItself());
+    requireAccepted(edit, 3);
+    requireMeasuredArea(*edit.rings, 286.0);
+
+    const RegionEdit further = regionDifference(*edit.rings, square(16, 16, 1));
+    requireAccepted(further, 4);
+    requireMeasuredArea(*further.rings, 285.0);
+}
+
+// Two touches on one edge, met in either direction, come out in order along it.
+TEST_CASE("a hole touching one of its edges twice becomes three", "[core][AnnotationRegion]")
+{
+    PolygonGeometry comb{{PointF{2, 2}, PointF{18, 2}, PointF{18, 10}, PointF{14, 10}, PointF{13, 2}, PointF{12, 10},
+                          PointF{8, 10}, PointF{7, 2}, PointF{6, 10}, PointF{2, 10}},
+                         true};
+    for (int direction = 0; direction < 2; ++direction) {
+        const RegionEdit edit = regionDifference(solid(square(0, 0, 20)), comb);
+        requireAccepted(edit, 3);
+        requireMeasuredArea(*edit.rings, 288.0); // 400 less 16 x 8, plus two 2 x 8 / 2 teeth
+        std::reverse(comb.vertices.begin(), comb.vertices.end());
+    }
+}
+
+// The added triangle's tip closes the C against the middle of its upper arm.
+TEST_CASE("an outer ring touching itself in the middle of an edge encloses a hole", "[core][AnnotationRegion]")
+{
+    const RingSet c = solid(PolygonGeometry{{PointF{0, 0}, PointF{20, 0}, PointF{20, 4}, PointF{4, 4}, PointF{4, 16},
+                                             PointF{20, 16}, PointF{20, 20}, PointF{0, 20}},
+                                            true});
+    const RegionEdit edit = regionUnion(c, PolygonGeometry{{PointF{14, 4}, PointF{18, 4}, PointF{16, 16}}, true});
+    requireAccepted(edit, 1);
+    REQUIRE(hasVertex(edit.rings->holes.front(), {16, 16}));
+    requireMeasuredArea(*edit.rings, 232.0);
+
+    const RegionEdit further = regionDifference(*edit.rings, square(1, 1, 1));
+    requireAccepted(further, 2);
+    requireMeasuredArea(*further.rings, 231.0);
+}
+
+// The wedge's tip reaches the middle of the far edge: the parts above and below it meet at that point only.
+TEST_CASE("a cut reaching the middle of the far edge is WouldSplit", "[core][AnnotationRegion]")
+{
+    const PolygonGeometry wedge{{PointF{0, 5}, PointF{20, 7}, PointF{0, 1}}, true};
+    requireRefusal(regionDifference(solid(square(0, 0, 20)), wedge), RegionRefusal::WouldSplit);
 }
 
 // The three cells leave a hole at (2,1) that touches the outer ring at (2,1) and (3,1): the part above it hangs on by

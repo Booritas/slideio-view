@@ -53,8 +53,9 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// A `base` with an empty outer ring returns `stamp` itself. NoChange means the
 /// result is `base` after rounding, its holes in any order.
 ///
-/// A vertex lying exactly on another edge, or within the grid's rounding of
-/// one, may survive, and core::measure() then withholds the area.
+/// A ring that would touch itself, at a vertex or along an edge, is cut there in
+/// the same way. A vertex within the grid's rounding of another edge may
+/// survive, and core::measure() then withholds the area.
 ///
 /// A self-intersecting `base` may resolve to several pieces, as a bow-tie does.
 /// Any edit that does not join them is then WouldSplit, never NoChange.
