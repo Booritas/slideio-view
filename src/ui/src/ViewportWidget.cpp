@@ -4265,6 +4265,37 @@ void ViewportWidget::deleteAnnotation(const std::string& id)
     app::deleteWithUndo(*m_impl->annotations, *m_impl->undoStack, id, what.toStdString());
 }
 
+bool ViewportWidget::canFillHoles(const std::string& id) const
+{
+    const core::Annotation* stored = m_impl->annotations->find(id);
+    return stored != nullptr && stored->type() == core::AnnotationType::Region && isSlideOpen()
+           && m_impl->annotationsEditable() && lockRefusal(id).isEmpty();
+}
+
+void ViewportWidget::fillHoles(const std::string& id)
+{
+    const core::Annotation* stored = m_impl->annotations->find(id);
+    const auto* region = stored != nullptr ? std::get_if<core::RegionGeometry>(&stored->geometry()) : nullptr;
+    // A drag holds its own copy of the shape and would write the holes back,
+    // so this waits for it as Undo does.
+    if (region == nullptr || isDragInFlight()) {
+        return;
+    }
+    if (!m_impl->annotationsEditable()) {
+        emit annotationEditBlocked(readOnlyEditMessage());
+        return;
+    }
+    if (const QString locked = lockRefusal(id); !locked.isEmpty()) {
+        emit annotationEditBlocked(locked);
+        return;
+    }
+    // Copied: setGeometry() replaces what `region` points into, and the undo
+    // step needs the shape as it was.
+    const core::Annotation before = *stored;
+    m_impl->annotations->setGeometry(before.id(), core::PolygonGeometry{region->outer, true});
+    pushGeometryCommand(before.id(), before, tr("Fill Holes"));
+}
+
 void ViewportWidget::removeLastPendingVertex()
 {
     if (!m_impl->pending.vertices.empty()) {
@@ -6274,13 +6305,14 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
         }
         // The selected shape's own geometry, not pressHitId, which is the
         // topmost hit: a text or a marker lying on the region would otherwise
-        // turn a stroke inside it into a second polygon.
+        // turn a stroke inside it into a second polygon. The outer ring alone,
+        // so that a press in a hole edits the region the hole belongs to.
         const std::string& selectedId = m_impl->annotations->selectedId();
         const core::Annotation* selected = m_impl->annotations->find(selectedId);
         const double tolerance =
             screenToleranceToSlide(kHitToleranceScreenPixels, m_impl->controller->viewport().scale());
         const bool pressInsideSelected =
-            selected != nullptr && core::hitTest(selected->geometry(), m_impl->movePressSlide, tolerance);
+            selected != nullptr && core::hitTestOuter(selected->geometry(), m_impl->movePressSlide, tolerance);
         const StrokeTargetDecision decision =
             regionStrokeTarget(selected, pressInsideSelected, lockRefusal(selectedId), event->modifiers());
         if (decision.target == StrokeTarget::Refused && !decision.pansWhenRefused) {

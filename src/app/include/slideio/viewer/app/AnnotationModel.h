@@ -201,16 +201,17 @@ signals:
     void annotationAdded(const std::string& id);
     void annotationRemoved(const std::string& id);
     void annotationChanged(const std::string& id);
-    /// ONLY the geometry moved or resized; nothing a list row displays can
-    /// have changed.
+    /// ONLY the geometry changed, possibly mid-gesture.
     ///
     /// Split out of annotationChanged because a move-drag emits one per mouse
     /// move, and AnnotationListPanel rebuilds its whole tree on
     /// annotationChanged -- several hundred QTreeWidgetItems per frame, to
     /// produce rows identical to the ones already on screen. A list row shows
-    /// a label, a type and a classification; setGeometry can change none of
-    /// the three, because core::typeOf is derived from the geometry's variant
-    /// alternative and a translate or a resize keeps it.
+    /// a label, a type and a classification; a translate or a resize changes
+    /// none of the three, because core::typeOf is derived from the geometry's
+    /// variant alternative and both keep it. A brush stroke or Fill Holes can
+    /// swap a polygon for a region or back; the list takes that from
+    /// annotationEditCompleted, once per gesture.
     ///
     /// Everything that DOES care about geometry connects both: the viewport
     /// repaints, the properties panel re-measures perimeter and area, and the

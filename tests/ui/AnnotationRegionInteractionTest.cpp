@@ -33,6 +33,13 @@ core::Annotation rectangle()
     return core::Annotation("a3", core::RectangleGeometry{core::PointF{0.0, 0.0}, core::PointF{100.0, 100.0}});
 }
 
+/// A 10 x 10 square with one hole.
+core::Annotation holedSquare(core::Ring hole)
+{
+    return core::Annotation(
+        "a5", core::RegionGeometry{{{0.0, 0.0}, {10.0, 0.0}, {10.0, 10.0}, {0.0, 10.0}}, {std::move(hole)}});
+}
+
 } // namespace
 
 TEST_CASE("a closed polygon pressed inside is EditSelected", "[ui][AnnotationRegionInteraction]")
@@ -117,6 +124,35 @@ TEST_CASE("a self-intersecting polygon is refused as a target", "[ui][Annotation
 
     CHECK(regionStrokeTarget(&shape, false, QString(), Qt::ControlModifier).refusal == QString(kCrossingText));
     CHECK(regionStrokeTarget(&shape, false, QString(), Qt::ShiftModifier).refusal == QString(kCrossingText));
+}
+
+TEST_CASE("a selected region pressed inside is EditSelected", "[ui][AnnotationRegionInteraction]")
+{
+    const core::Annotation shape = holedSquare({{3.0, 3.0}, {6.0, 3.0}, {6.0, 6.0}, {3.0, 6.0}});
+    for (const Qt::KeyboardModifier modifier : {Qt::NoModifier, Qt::AltModifier, Qt::ControlModifier}) {
+        const auto decision = regionStrokeTarget(&shape, true, QString(), modifier);
+        CHECK(decision.target == StrokeTarget::EditSelected);
+        CHECK(decision.refusal.isEmpty());
+    }
+    CHECK(regionStrokeTarget(&shape, false, QString(), Qt::ShiftModifier).target == StrokeTarget::EditSelected);
+    CHECK(regionStrokeTarget(&shape, false, QString(), Qt::NoModifier).target == StrokeTarget::NewShape);
+}
+
+TEST_CASE("a region whose hole touches the outer ring is still a target", "[ui][AnnotationRegionInteraction]")
+{
+    // The diamond's left corner lies on the square's left edge.
+    const core::Annotation shape = holedSquare({{0.0, 5.0}, {2.0, 3.0}, {4.0, 5.0}, {2.0, 7.0}});
+    const auto decision = regionStrokeTarget(&shape, true, QString(), Qt::NoModifier);
+    CHECK(decision.target == StrokeTarget::EditSelected);
+    CHECK(decision.refusal.isEmpty());
+}
+
+TEST_CASE("a region whose hole crosses the outer ring is refused", "[ui][AnnotationRegionInteraction]")
+{
+    const core::Annotation shape = holedSquare({{8.0, 3.0}, {12.0, 3.0}, {12.0, 6.0}, {8.0, 6.0}});
+    const auto decision = regionStrokeTarget(&shape, true, QString(), Qt::NoModifier);
+    CHECK(decision.target == StrokeTarget::Refused);
+    CHECK(decision.refusal == QString(kCrossingText));
 }
 
 TEST_CASE("brushRadiusSlide converts a screen diameter to a slide radius", "[ui][AnnotationRegionInteraction]")

@@ -77,6 +77,8 @@ signals:
     void deleteRequested(const std::string& id);
     /// Move to Layer was chosen on a row's context menu.
     void moveToLayerRequested(const std::string& id, const std::string& layerId);
+    /// Fill Holes was chosen on a region's context menu.
+    void fillHolesRequested(const std::string& id);
 
     /// An annotation was added carrying a non-empty classification. MainWindow
     /// appends it to the stored list if it is not there: a category earns its
@@ -101,6 +103,11 @@ private:
     /// The list alone. What the filter box and the sort combo change: neither
     /// can move a tally count, so neither pays for recomputing one.
     void rebuildRows();
+    /// The type and label of one row, in place. For the end of a reshaping
+    /// gesture, which can turn a polygon into a region or back. The row keeps its
+    /// place, and stays under a filter it no longer matches, until the next
+    /// rebuild.
+    void refreshRow(const std::string& id);
     /// The tally alone, over every annotation in the scene rather than the
     /// filtered rows.
     void rebuildTally();

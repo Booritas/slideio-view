@@ -24,6 +24,8 @@ std::string testTypeName(core::AnnotationType type)
         return "Polygon";
     case core::AnnotationType::Polyline:
         return "Freehand Line";
+    case core::AnnotationType::Region:
+        return "Region";
     }
     return "Shape";
 }
@@ -125,6 +127,34 @@ TEST_CASE("the creation number survives a filter", "[ui][AnnotationList]")
     REQUIRE(rows.size() == 1);
     REQUIRE(rows[0].id == "b");
     REQUIRE(rows[0].label == "Rectangle 2");
+}
+
+TEST_CASE("one row reads as it does in the list, with its creation number", "[ui][AnnotationList]")
+{
+    // A brush stroke that opened a hole in the third shape: the row refreshed in
+    // place must not become "Region 1".
+    std::vector<core::Annotation> annotations;
+    annotations.push_back(annotation("a", "", ""));
+    annotations.push_back(annotation("b", "Tumour front", "Tumor"));
+    annotations.push_back(core::Annotation(
+        "c", core::RegionGeometry{{{0.0, 0.0}, {10.0, 0.0}, {10.0, 10.0}, {0.0, 10.0}},
+                                  {{{3.0, 3.0}, {6.0, 3.0}, {6.0, 6.0}, {3.0, 6.0}}}}));
+    std::vector<core::AnnotationLayer> layers = core::defaultLayers();
+    layers.front().locked = true;
+
+    const auto rows = ui::annotationRows(annotations, "", ui::AnnotationSortKey::CreationOrder, testTypeName, layers);
+    REQUIRE(rows.size() == annotations.size());
+    CHECK(rows[2].type == "Region");
+    CHECK(rows[2].label == "Region 3");
+    for (std::size_t i = 0; i < annotations.size(); ++i) {
+        const ui::AnnotationRow row = ui::annotationRow(annotations[i], i, testTypeName, layers);
+        CHECK(row.id == rows[i].id);
+        CHECK(row.type == rows[i].type);
+        CHECK(row.label == rows[i].label);
+        CHECK(row.classification == rows[i].classification);
+        CHECK(row.locked);
+        CHECK(rows[i].locked);
+    }
 }
 
 TEST_CASE("the creation number survives a sort", "[ui][AnnotationList]")

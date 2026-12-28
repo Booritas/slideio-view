@@ -48,8 +48,9 @@ Qt::KeyboardModifiers modifiersAfterKey(Qt::KeyboardModifiers reported, int key,
 StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool pressInsideSelected,
                                         const QString& selectedLayerRefusal, Qt::KeyboardModifiers mods)
 {
-    const bool candidate =
-        selected != nullptr && core::typeOf(selected->geometry()) == core::AnnotationType::Polygon;
+    const bool candidate = selected != nullptr
+                           && (selected->type() == core::AnnotationType::Polygon
+                               || selected->type() == core::AnnotationType::Region);
     const bool aimed = pressInsideSelected || mods.testFlag(Qt::ShiftModifier);
     const bool subtract = isSubtractModifier(mods);
 
