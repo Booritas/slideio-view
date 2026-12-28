@@ -3,6 +3,8 @@
 #include "slideio/viewer/core/AnnotationSerialization.h"
 #include "slideio/viewer/core/StainSeparation.h"
 
+#include <QJsonDocument>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,6 +21,7 @@ namespace
 
 constexpr double kMaxNavigateMargin = 0.45;
 constexpr double kMaxChannelIntensity = 4.0;
+constexpr qsizetype kMaxLoggedStringLength = 200;
 
 using jsonrpc::CommandError;
 
@@ -37,6 +40,45 @@ CommandError invalid(const QString& detail, const QString& message)
 CommandError notFound(const QString& item)
 {
     return refusal(jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), item);
+}
+
+/// "<n bytes>": the UTF-8 length of a string, the compact JSON length of anything else.
+QString byteCountText(const QJsonValue& value)
+{
+    const qsizetype bytes = value.isString()
+        ? value.toString().toUtf8().size()
+        : QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact).size() - 2; // without the brackets
+    return QStringLiteral("<%1 bytes>").arg(bytes);
+}
+
+QJsonObject elided(const QJsonObject& object);
+
+QJsonValue elided(const QJsonValue& value)
+{
+    if (value.isObject()) {
+        return elided(value.toObject());
+    }
+    if (value.isArray()) {
+        QJsonArray items;
+        for (const QJsonValue& item : value.toArray()) {
+            items.append(elided(item));
+        }
+        return items;
+    }
+    if (value.isString() && value.toString().size() > kMaxLoggedStringLength) {
+        return byteCountText(value);
+    }
+    return value;
+}
+
+QJsonObject elided(const QJsonObject& object)
+{
+    QJsonObject result;
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        const QJsonValue value = it.value();
+        result.insert(it.key(), it.key() == QStringLiteral("png") ? QJsonValue(byteCountText(value)) : elided(value));
+    }
+    return result;
 }
 
 std::optional<double> finiteNumber(const QJsonValue& value)
@@ -653,6 +695,11 @@ jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLa
         view.colour = parsed;
     }
     return view;
+}
+
+QByteArray elideParamsForLog(const QJsonObject& params)
+{
+    return QJsonDocument(elided(params)).toJson(QJsonDocument::Compact);
 }
 
 } // namespace slideio::viewer::ui

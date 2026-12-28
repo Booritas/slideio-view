@@ -21,7 +21,7 @@ namespace slideio::viewer::ui
 PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QString& userName,
                                      const QStringList& categories,
                                      const BuiltLevelCacheSettings& cacheSettings, int brushDiameterPx,
-                                     int wandTolerance, QWidget* parent)
+                                     int wandTolerance, bool automationEnabled, QWidget* parent)
     : QDialog(parent)
 {
     setWindowTitle(tr("Preferences"));
@@ -95,6 +95,21 @@ PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QS
     cacheForm->addRow(tr("Folder:"), cacheFolderRow);
     cacheForm->addRow(tr("Keep for:"), m_cacheDaysSpin);
 
+    auto* automationGroup = new QGroupBox(tr("Automation"), this);
+    m_automationEnabledBox = new QCheckBox(tr("Allow local automation clients"), automationGroup);
+    m_automationEnabledBox->setChecked(automationEnabled);
+    m_automationEnabledBox->setToolTip(
+        tr("Lets programs you run on this computer read and control this viewer. Turning it off disconnects "
+           "them."));
+    auto* disconnectClients = new QPushButton(tr("Disconnect clients"), automationGroup);
+    disconnectClients->setToolTip(tr("Closes every connection now. A client may connect again."));
+    connect(disconnectClients, &QPushButton::clicked, this,
+            &PreferencesDialog::disconnectAutomationClientsRequested);
+
+    auto* automationRow = new QHBoxLayout(automationGroup);
+    automationRow->addWidget(m_automationEnabledBox, 1);
+    automationRow->addWidget(disconnectClients);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -103,6 +118,7 @@ PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QS
     layout->addLayout(form);
     layout->addWidget(note);
     layout->addWidget(cacheGroup);
+    layout->addWidget(automationGroup);
     layout->addWidget(buttons);
 }
 
@@ -138,6 +154,11 @@ BuiltLevelCacheSettings PreferencesDialog::builtLevelCacheSettings() const
     value.folder = m_cacheFolderEdit->text().trimmed();
     value.retentionDays = clampCacheRetentionDays(m_cacheDaysSpin->value());
     return value;
+}
+
+bool PreferencesDialog::automationEnabled() const
+{
+    return m_automationEnabledBox->isChecked();
 }
 
 void PreferencesDialog::browseForCacheFolder()
