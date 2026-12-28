@@ -46,6 +46,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QEnterEvent>
 #include <QFileInfo>
 #include <QFocusEvent>
@@ -76,6 +77,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <thread>
@@ -1500,10 +1502,10 @@ struct ViewportWidget::Impl
     // The driver the *file* was opened with, recorded by openSlide, which is the
     // only entry point that opens a file for the first time. currentDriverId
     // cannot serve: openScene and openAuxImage overwrite it with whatever their
-    // caller passed, and the scene-thumbnail click site passes nothing, so it
-    // reverts to auto-detect the moment the user switches scene. Auto-detection
+    // caller passed, which is auto-detect when it passed nothing. Auto-detection
     // is unreliable for directory slides (DICOM studies are opened with an
-    // explicit "DCM"), so reopenCurrentScene reads this instead.
+    // explicit "DCM"), so a scene switch and reopenCurrentScene read this
+    // instead, through currentFileDriver().
     //
     // fileDriverId is only meaningful for the file it was captured against,
     // recorded alongside it in fileDriverIdPath. openScene/openAuxImage can
@@ -1658,6 +1660,34 @@ struct ViewportWidget::Impl
     double snapshotScale = 0.0;
     bool snapshotReady = false;  // texture contains valid content from a completed frame
     bool snapshotActive = false; // actively showing snapshot during zoom transition
+
+    // Pictures asked for through requestSnapshot() and not answered yet. Not
+    // the zoom snapshot above, which is a texture and never leaves the widget.
+    struct SnapshotRequest
+    {
+        bool overlays = true;
+        QDeadlineTimer deadline;
+        std::function<void(const QImage&, bool)> done;
+    };
+    std::vector<SnapshotRequest> snapshotRequests;
+    // Armed for the earliest deadline above; single-shot, child of the widget.
+    QTimer* snapshotTimer = nullptr;
+
+    /// Call after every change to snapshotRequests.
+    void armSnapshotTimer()
+    {
+        if (snapshotRequests.empty()) {
+            snapshotTimer->stop();
+            return;
+        }
+        const auto earliest = std::min_element(
+            snapshotRequests.begin(), snapshotRequests.end(),
+            [](const SnapshotRequest& a, const SnapshotRequest& b) { return a.deadline < b.deadline; });
+        snapshotTimer->start(static_cast<int>(earliest->deadline.remainingTime()));
+    }
+
+    bool overlaysSuppressed = false;
+    bool lastFrameComplete = false;  // what the last frameRendered() said
 
     // Mouse interaction
     AnnotationTool activeTool = AnnotationTool::Pan;
@@ -2417,6 +2447,18 @@ ViewportWidget::ViewportWidget(app::AnnotationModel& model, QWidget* parent)
 
     m_impl->annotations = &model;
 
+    m_impl->snapshotTimer = new QTimer(this);
+    m_impl->snapshotTimer->setSingleShot(true);
+    connect(m_impl->snapshotTimer, &QTimer::timeout, this, [this]() { completeSnapshots(); });
+    // Queued, because frameRendered is emitted inside paintGL and there
+    // grabFramebuffer() does not render: it would read back the frame just
+    // painted, with the overlays a request may have asked to leave out.
+    connect(this, &ViewportWidget::frameRendered, this, [this](bool complete) {
+        if (complete && !m_impl->snapshotRequests.empty()) {
+            QMetaObject::invokeMethod(this, [this]() { completeSnapshots(); }, Qt::QueuedConnection);
+        }
+    });
+
     // Until undo/redo, this widget was the only thing that mutated the model, so
     // repainting from its own mutation sites was sufficient. It no longer is: an
     // undone create must vanish from the screen without this widget having done
@@ -2494,6 +2536,15 @@ ViewportWidget::ViewportWidget(app::AnnotationModel& model, QWidget* parent)
         }
         if (!m_impl->vertexEditId.empty() && closed(layerOf(m_impl->vertexEditId))) {
             endVertexEditing();
+        }
+        // The preview has written the moved shape into the model already, so the
+        // step is recorded here, as at a focus loss; going on would edit a shape
+        // that is no longer shown or no longer allowed to change.
+        if (m_impl->dragOwner == DragOwner::MoveAnnotation && closed(layerOf(m_impl->movingId))) {
+            pushMoveCommand(m_impl->movingId, m_impl->moveOriginal);
+            m_impl->movingId.clear();
+            m_impl->dragOwner = DragOwner::None;
+            m_impl->dragButton = Qt::NoButton;
         }
         if (m_impl->dragOwner == DragOwner::ResizeBox && closed(layerOf(m_impl->annotations->selectedId()))) {
             recordBoxResize();
@@ -2956,6 +3007,8 @@ void ViewportWidget::releaseSlide()
     }
 
     m_impl->slideOpen = false;
+    m_impl->overlaysSuppressed = false;
+    m_impl->lastFrameComplete = false;
     // Nothing paints the brush circle without a slide, so the Brush must stop
     // hiding the system cursor.
     updateCursor();
@@ -2973,6 +3026,13 @@ void ViewportWidget::releaseSlide()
     // whether it can annotate.
     emit annotationsAvailableChanged(false, tr("No slide is open."));
     update();
+
+    // The slide these waited for is gone. Last, so that a callback finds the
+    // widget fully closed, and one that asks again is refused at once.
+    m_impl->snapshotTimer->stop();
+    for (const auto& request : std::exchange(m_impl->snapshotRequests, {})) {
+        request.done(QImage(), false);
+    }
 }
 
 void ViewportWidget::openAuxImage(const std::string& filePath, const std::string& auxImageName,
@@ -3214,6 +3274,9 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
     }
 
     m_impl->slideOpen = true;
+    // Again, after releaseSlide(): the empty frame painted since then reported
+    // itself complete, and says nothing about this slide.
+    m_impl->lastFrameComplete = false;
     updateCursor();
 
     // Reported after slideOpened below: its handlers enable the annotation tool
@@ -3384,6 +3447,118 @@ void ViewportWidget::showAnnotation(const std::string& id)
     update();
 }
 
+void ViewportWidget::showRect(const core::RectF& target, double marginFraction)
+{
+    if (m_impl->controller == nullptr) {
+        return;
+    }
+    if (m_impl->glInitialized && m_impl->slideOpen) {
+        m_impl->activateSnapshot();
+    }
+    m_impl->controller->showRect(target, marginFraction);
+    emit viewportChanged();
+    update();
+}
+
+void ViewportWidget::setView(double centerX, double centerY, double scale)
+{
+    if (m_impl->controller == nullptr) {
+        return;
+    }
+    if (m_impl->glInitialized && m_impl->slideOpen) {
+        m_impl->activateSnapshot();
+    }
+    m_impl->controller->setView(centerX, centerY, scale);
+    emit viewportChanged();
+    update();
+}
+
+bool ViewportWidget::lastFrameComplete() const
+{
+    return m_impl->lastFrameComplete;
+}
+
+void ViewportWidget::setOverlaysSuppressed(bool suppressed)
+{
+    m_impl->overlaysSuppressed = suppressed;
+}
+
+void ViewportWidget::requestSnapshot(int waitMs, bool overlays,
+                                     std::function<void(const QImage& image, bool complete)> done)
+{
+    if (!m_impl->slideOpen || m_impl->controller == nullptr) {
+        done(QImage(), false);
+        return;
+    }
+    // Clamped, because a negative time means "never" to QDeadlineTimer.
+    m_impl->snapshotRequests.push_back({overlays, QDeadlineTimer(std::max(0, waitMs)), std::move(done)});
+    m_impl->armSnapshotTimer();
+    // A view that is already complete paints nothing by itself.
+    update();
+}
+
+void ViewportWidget::reportFrame(bool complete)
+{
+    m_impl->lastFrameComplete = complete;
+    emit frameRendered(complete);
+}
+
+void ViewportWidget::completeSnapshots()
+{
+    // Taken before grabbing: the grab paints, and that frame reports itself
+    // too. It must not find these requests and answer them a second time.
+    std::vector<Impl::SnapshotRequest> requests = std::exchange(m_impl->snapshotRequests, {});
+    if (requests.empty()) {
+        return;
+    }
+
+    struct Picture
+    {
+        QImage image;
+        bool complete = false;
+    };
+    const auto grab = [this](bool overlays) {
+        const bool suppressedBefore = std::exchange(m_impl->overlaysSuppressed, !overlays);
+        Picture picture;
+        picture.image = grabFramebuffer();
+        doneCurrent();
+        picture.complete = !picture.image.isNull() && m_impl->lastFrameComplete;
+        m_impl->overlaysSuppressed = suppressedBefore;
+        if (!overlays) {
+            // The grab painted into the widget's own framebuffer, so the
+            // overlays are missing from the screen until the next frame.
+            update();
+        }
+        return picture;
+    };
+
+    // At most one grab with the overlays and one without, however many wait.
+    std::optional<Picture> withOverlays;
+    std::optional<Picture> withoutOverlays;
+    std::vector<Impl::SnapshotRequest> ready;
+    for (Impl::SnapshotRequest& request : requests) {
+        std::optional<Picture>& picture = request.overlays ? withOverlays : withoutOverlays;
+        if (!picture.has_value()) {
+            picture = grab(request.overlays);
+        }
+        // The view may have moved since the frame that brought us here. The
+        // grab's own frame has then asked for the next one, so just wait on.
+        if (picture->complete || request.deadline.hasExpired()) {
+            ready.push_back(std::move(request));
+        } else {
+            m_impl->snapshotRequests.push_back(std::move(request));
+        }
+    }
+
+    // Before the callbacks, which may ask for another picture or close the
+    // slide and so change the list again.
+    m_impl->armSnapshotTimer();
+    for (const Impl::SnapshotRequest& request : ready) {
+        const Picture& picture = request.overlays ? *withOverlays : *withoutOverlays;
+        request.done(picture.image, picture.complete);
+    }
+}
+
 void ViewportWidget::setActualPixels()
 {
     if (m_impl->controller) {
@@ -3445,6 +3620,7 @@ void ViewportWidget::setChannelSettings(const std::vector<core::ChannelInfo>& ch
     if (channels.size() == m_impl->slideInfo.channels.size()) {
         m_impl->slideInfo.channels = channels;
         update();
+        emit channelSettingsChanged();
     }
 }
 
@@ -3465,6 +3641,16 @@ const std::string& ViewportWidget::lastColorProfileProblem() const
     return m_impl->colorProfileProblem;
 }
 
+std::string ViewportWidget::currentFileDriver() const
+{
+    // fileDriverId is only trustworthy while it was captured against the
+    // current file. openScene/openAuxImage can retarget currentFilePath to a
+    // different file without updating fileDriverId, so a stale fileDriverId
+    // from a previously-opened file must not be applied to this one;
+    // currentDriverId -- the pre-fileDriverId behaviour -- is the safe fallback.
+    return m_impl->fileDriverIdPath == m_impl->currentFilePath ? m_impl->fileDriverId : m_impl->currentDriverId;
+}
+
 void ViewportWidget::reopenCurrentScene()
 {
     if (!m_impl->slideOpen || m_impl->currentFilePath.empty()) {
@@ -3472,20 +3658,9 @@ void ViewportWidget::reopenCurrentScene()
     }
 
     const std::string filePath = m_impl->currentFilePath;
-    // The file's own driver, not currentDriverId: clicking a scene thumbnail
-    // reopens through openScene with no driver id, which leaves currentDriverId
-    // empty. Reopening a DICOM study on auto-detect after that would change the
-    // driver underneath a user who only asked to change a colour profile.
-    //
-    // fileDriverId is only trustworthy while it was captured against the file
-    // we are about to reopen. openScene/openAuxImage can retarget
-    // currentFilePath to a different file without updating fileDriverId, so a
-    // stale fileDriverId from a previously-opened file must not be applied to
-    // this one; currentDriverId -- the pre-fileDriverId behaviour -- is the
-    // safe fallback.
-    const std::string driverId = (m_impl->fileDriverIdPath == filePath)
-        ? m_impl->fileDriverId
-        : m_impl->currentDriverId;
+    // The file's own driver: reopening a DICOM study on auto-detect would change
+    // the driver underneath a user who only asked to change a colour profile.
+    const std::string driverId = currentFileDriver();
     const std::string auxName = m_impl->currentAuxImageName;
     const int sceneIndex = m_impl->currentSceneIndex;
 
@@ -5110,6 +5285,9 @@ void ViewportWidget::setBrushModifiers(Qt::KeyboardModifiers modifiers)
 
 void ViewportWidget::paintOverlay()
 {
+    if (m_impl->overlaysSuppressed) {
+        return;
+    }
     if (overlayNeedsPainting(!m_impl->annotations->annotations().empty(), m_impl->drawing,
                              m_impl->pending.active, m_impl->anglePending,
                              m_impl->results != nullptr && m_impl->results->attached(),
@@ -5483,6 +5661,7 @@ void ViewportWidget::setZSlice(int zIndex)
 
     m_impl->controller->requestVisibleTiles();
     update();
+    emit zTChanged(m_impl->currentZSlice, m_impl->currentTFrame);
 }
 
 void ViewportWidget::setTFrame(int tFrame)
@@ -5505,6 +5684,7 @@ void ViewportWidget::setTFrame(int tFrame)
 
     m_impl->controller->requestVisibleTiles();
     update();
+    emit zTChanged(m_impl->currentZSlice, m_impl->currentTFrame);
 }
 
 int ViewportWidget::currentZSlice() const
@@ -5613,6 +5793,7 @@ void ViewportWidget::resizeGL(int /*w*/, int /*h*/)
 void ViewportWidget::paintGL()
 {
     if (!m_impl->gl || !m_impl->glInitialized) {
+        reportFrame(true);
         return;
     }
 
@@ -5627,6 +5808,7 @@ void ViewportWidget::paintGL()
     m_impl->gl->glClear(GL_COLOR_BUFFER_BIT);
 
     if (!m_impl->controller || !m_impl->slideOpen) {
+        reportFrame(true);
         return;
     }
 
@@ -5701,6 +5883,7 @@ void ViewportWidget::paintGL()
         // The slide is out of view, but the tools still work here and the brush
         // has no pointer except the circle the overlay paints.
         paintOverlay();
+        reportFrame(true);
         return;
     }
 
@@ -6094,6 +6277,7 @@ void ViewportWidget::paintGL()
     // processing results go first in the same pass: over the tiles, under the
     // annotations, and out of the snapshot for the same reason.
     paintOverlay();
+    reportFrame(tilesSkipped == 0 && !morePending);
 }
 
 void ViewportWidget::mousePressEvent(QMouseEvent* event)

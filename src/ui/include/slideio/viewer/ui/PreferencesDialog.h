@@ -16,7 +16,8 @@ namespace slideio::viewer::ui
 {
 
 /// The application's preferences: the annotation workspace, the user name, the
-/// categories, the brush and wand settings and the built level cache.
+/// categories, the brush and wand settings, the built level cache and the
+/// automation endpoint.
 class PreferencesDialog : public QDialog
 {
     Q_OBJECT
@@ -24,7 +25,7 @@ class PreferencesDialog : public QDialog
 public:
     PreferencesDialog(const QString& workspaceDirectory, const QString& userName,
                       const QStringList& categories, const BuiltLevelCacheSettings& cacheSettings,
-                      int brushDiameterPx, int wandTolerance, QWidget* parent = nullptr);
+                      int brushDiameterPx, int wandTolerance, bool automationEnabled, QWidget* parent = nullptr);
 
     [[nodiscard]] QString workspaceDirectory() const;
     [[nodiscard]] QString userName() const;
@@ -34,6 +35,11 @@ public:
     /// The edited cache settings, the retention clamped to [1, 365] days and the
     /// folder trimmed (empty means the default).
     [[nodiscard]] BuiltLevelCacheSettings builtLevelCacheSettings() const;
+    [[nodiscard]] bool automationEnabled() const;
+
+signals:
+    /// The Disconnect clients button. It acts at once, whatever closes the dialog.
+    void disconnectAutomationClientsRequested();
 
 private:
     void browseForWorkspace();
@@ -48,6 +54,7 @@ private:
     QLineEdit* m_cacheFolderEdit = nullptr;
     QPushButton* m_cacheBrowseButton = nullptr;
     QSpinBox* m_cacheDaysSpin = nullptr;
+    QCheckBox* m_automationEnabledBox = nullptr;
 };
 
 } // namespace slideio::viewer::ui

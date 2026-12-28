@@ -188,3 +188,25 @@ jobs:
           set -euo pipefail
           ./scripts/check-no-hardcoded-paths.sh
           ./tests/scripts/check-version-test.sh
+
+  # The automation client and MCP server are plain Python and need no viewer.
+  # The live tests drive an installed one, so they are left to a developer.
+  python-tests:
+    name: Python client (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.x']  # the declared minimum and the newest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package
+        run: pip install -e "python[test]"
+
+      - name: Test
+        run: python -m pytest python/tests -m "not live" -q -p no:cacheprovider
