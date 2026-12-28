@@ -1,5 +1,7 @@
 #include "slideio/viewer/ui/AnnotationInteraction.h"
 
+#include "slideio/viewer/ui/AnnotationRegionInteraction.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -24,7 +26,7 @@ DragOwner resolveDragOwner(Qt::MouseButton button,
     if (active == AnnotationTool::Pan) {
         return pressHitAnnotation ? DragOwner::MoveAnnotation : DragOwner::Pan;
     }
-    return DragOwner::Tool;
+    return isRegionTool(active) ? DragOwner::RegionStroke : DragOwner::Tool;
 }
 
 double screenToleranceToSlide(double toleranceScreenPixels, double viewportScale)
@@ -155,9 +157,10 @@ bool isNPointTool(AnnotationTool tool)
 }
 
 bool overlayNeedsPainting(bool hasAnnotations, bool drawing, bool tracePending, bool anglePending,
-                          bool resultsAttached)
+                          bool resultsAttached, bool regionStrokeActive, bool brushCursorVisible)
 {
-    return hasAnnotations || drawing || tracePending || anglePending || resultsAttached;
+    return hasAnnotations || drawing || tracePending || anglePending || resultsAttached || regionStrokeActive
+           || brushCursorVisible;
 }
 
 bool shouldAppendTrailPoint(core::PointF lastSlide, core::PointF cursorSlide,

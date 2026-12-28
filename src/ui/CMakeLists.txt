@@ -26,6 +26,7 @@ add_library(slideio-viewer-ui STATIC
     src/LayersPanel.cpp
     src/AnnotationImportSummary.cpp
     src/AnnotationInteraction.cpp
+    src/AnnotationRegionInteraction.cpp
     src/AnnotationShapeName.cpp
     src/AnnotationListPolicy.cpp
     src/AnnotationListPanel.cpp

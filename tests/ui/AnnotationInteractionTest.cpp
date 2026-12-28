@@ -852,18 +852,34 @@ TEST_CASE("releaseSelectsAnnotation still accepts a pan the user did not ask for
 
 TEST_CASE("the overlay paints whenever anything is being built", "[ui][AnnotationInteraction]")
 {
-    CHECK_FALSE(overlayNeedsPainting(false, false, false, false, false));
-    CHECK(overlayNeedsPainting(true, false, false, false, false));
-    CHECK(overlayNeedsPainting(false, true, false, false, false));
-    CHECK(overlayNeedsPainting(false, false, true, false, false));
+    CHECK_FALSE(overlayNeedsPainting(false, false, false, false, false, false, false));
+    CHECK(overlayNeedsPainting(true, false, false, false, false, false, false));
+    CHECK(overlayNeedsPainting(false, true, false, false, false, false, false));
+    CHECK(overlayNeedsPainting(false, false, true, false, false, false, false));
     // A pending angle on a scene with nothing else on it: its rays and live
     // angle must still be drawn, or the user commits an angle they never saw.
-    CHECK(overlayNeedsPainting(false, false, false, true, false));
+    CHECK(overlayNeedsPainting(false, false, false, true, false, false, false));
 }
 
 TEST_CASE("the overlay paints when processing results are attached", "[ui][AnnotationInteraction]")
 {
     // Results draw in the same pass, under the annotations: a slide with
     // results and no annotations must still run it.
-    CHECK(overlayNeedsPainting(false, false, false, false, true));
+    CHECK(overlayNeedsPainting(false, false, false, false, true, false, false));
+}
+
+TEST_CASE("the overlay paints for a region stroke or a brush cursor alone", "[ui][AnnotationInteraction]")
+{
+    CHECK(overlayNeedsPainting(false, false, false, false, false, true, false));
+    CHECK(overlayNeedsPainting(false, false, false, false, false, false, true));
+}
+
+TEST_CASE("the brush and wand own a left drag as a region stroke", "[ui][AnnotationInteraction]")
+{
+    for (const AnnotationTool tool : {AnnotationTool::Brush, AnnotationTool::Wand}) {
+        CHECK(resolveDragOwner(Qt::LeftButton, Qt::NoModifier, false, tool, false) == DragOwner::RegionStroke);
+        CHECK(resolveDragOwner(Qt::LeftButton, Qt::NoModifier, false, tool, true) == DragOwner::RegionStroke);
+        CHECK(resolveDragOwner(Qt::LeftButton, Qt::NoModifier, true, tool, false) == DragOwner::Pan);
+        CHECK(resolveDragOwner(Qt::MiddleButton, Qt::NoModifier, false, tool, false) == DragOwner::Pan);
+    }
 }

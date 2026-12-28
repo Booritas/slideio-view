@@ -5641,7 +5641,7 @@ void ViewportWidget::paintGL()
     // annotations, and out of the snapshot for the same reason.
     if (overlayNeedsPainting(!m_impl->annotations->annotations().empty(), m_impl->drawing,
                              m_impl->pending.active, m_impl->anglePending,
-                             m_impl->results != nullptr && m_impl->results->attached())) {
+                             m_impl->results != nullptr && m_impl->results->attached(), false, false)) {
         QPainter painter(this);
         paintResults(painter);
         paintAnnotations(painter);

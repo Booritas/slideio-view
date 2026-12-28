@@ -25,6 +25,8 @@ enum class AnnotationTool
     Text,
     Ruler,
     Angle,
+    Brush,
+    Wand,
 };
 
 enum class DragOwner
@@ -37,6 +39,8 @@ enum class DragOwner
     MoveVertex,
     /// Dragging one handle of a selected box-shaped annotation.
     ResizeBox,
+    /// Painting with the brush or sampling with the wand.
+    RegionStroke,
 };
 
 /// What a press does while the viewport is in vertex-editing mode. Separate
@@ -124,11 +128,12 @@ constexpr double kTrailMinScreenPixels = 2.0;
 
 /// Whether paintGL runs the annotation overlay at all: when the scene has
 /// annotations, or something is being built -- a drag, a pending trace, a
-/// pending angle -- or when processing results are attached, which draw in the
+/// pending angle, a region stroke -- when the brush circle follows the
+/// pointer, or when processing results are attached, which draw in the
 /// same pass. Each of the built ones has nothing in the model yet, so a scene with
 /// no annotations would otherwise never show the shape under construction.
 [[nodiscard]] bool overlayNeedsPainting(bool hasAnnotations, bool drawing, bool tracePending, bool anglePending,
-                                        bool resultsAttached);
+                                        bool resultsAttached, bool regionStrokeActive, bool brushCursorVisible);
 
 /// True when the cursor has moved far enough from the last placed vertex to
 /// deserve another one. False for a non-positive scale: with no usable
@@ -199,7 +204,8 @@ constexpr double kTrailMinScreenPixels = 2.0;
 ///   * held space pans, whatever the tool;
 ///   * left button with the pan tool moves an annotation if the press landed
 ///     on one, and otherwise pans;
-///   * left button with a drawing tool belongs to the tool;
+///   * left button with the brush or wand is a region stroke;
+///   * left button with any other drawing tool belongs to the tool;
 ///   * anything else owns nothing.
 ///
 /// `modifiers` is unused today and named in the signature for FR-ANN-16's
