@@ -384,6 +384,13 @@ RingSet simplifiedRings(const RingSet& rings, double tolerance)
     for (const Ring& hole : rings.holes) {
         result.holes.push_back(simplified(hole));
     }
+    // Each ring is sound by itself; together they may not be, and measure()
+    // would then withhold an area the input had.
+    if (!result.holes.empty()
+        && (isSelfIntersecting(outline(normalizedRegion(result.outer, result.holes)))
+            || !ringsNested(result.outer, result.holes))) {
+        return rings;
+    }
     return result;
 }
 

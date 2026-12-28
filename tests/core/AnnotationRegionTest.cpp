@@ -320,6 +320,20 @@ TEST_CASE("a pinched hole is taken apart into two", "[core][AnnotationRegion]")
     requireMeasuredArea(*edit.rings, 23.0);
 }
 
+// Seven of the eight cells around (2,3) are erased, leaving it joined to the rest at the point (3,4) only. Clipper
+// returns one hole passing through that point twice, with the island's outline as a loop inside the other.
+TEST_CASE("a pinched hole around an island is WouldSplit", "[core][AnnotationRegion]")
+{
+    RingSet rings = solid(square(0, 0, 6));
+    for (const PolygonGeometry& cell : {square(1, 3, 1), square(3, 2, 1), square(1, 2, 1), square(2, 2, 1),
+                                        square(3, 3, 1), square(2, 4, 1)}) {
+        const RegionEdit edit = regionDifference(rings, cell);
+        REQUIRE(edit.refusal == RegionRefusal::None);
+        rings = *edit.rings;
+    }
+    requireRefusal(regionDifference(rings, square(1, 4, 1)), RegionRefusal::WouldSplit);
+}
+
 TEST_CASE("two lobes joined at a point stay WouldSplit", "[core][AnnotationRegion]")
 {
     requireRefusal(regionUnion(solid(square(0, 0, 4)), square(4, 4, 4)), RegionRefusal::WouldSplit);
@@ -475,6 +489,22 @@ TEST_CASE("simplifiedRings simplifies every ring and keeps one that would collap
     // A hole with vertices to spare loses them.
     rings.holes = {Ring{PointF{500, 100}, PointF{550, 100.1}, PointF{600, 100}, PointF{600, 200}, PointF{500, 200}}};
     REQUIRE(simplifiedRings(rings, 1.0).holes.front().size() == 4);
+}
+
+// The hole's tip rests on the outer vertex (5,-0.4). Simplifying the outer ring alone drops that vertex and leaves
+// the tip outside the edge from (0,0) to (10,0).
+TEST_CASE("simplifiedRings returns its input when simplifying would make rings cross", "[core][AnnotationRegion]")
+{
+    // (5,3) is collinear, so simplifying the hole alone would drop it: the set must come back whole.
+    const RingSet rings{{PointF{0, 0}, PointF{5, -0.4}, PointF{10, 0}, PointF{10, 10}, PointF{0, 10}},
+                        {Ring{PointF{5, -0.4}, PointF{7, 3}, PointF{5, 3}, PointF{3, 3}}}};
+    requireMeasuredArea(rings, 95.2); // 100 + 2 for the bulge, less 4 * 3.4 / 2
+    REQUIRE(simplifiedRing(PolygonGeometry{rings.outer, true}, 0.5).vertices.size() == 4);
+    REQUIRE(simplifiedRing(PolygonGeometry{rings.holes.front(), true}, 0.5).vertices.size() == 3);
+
+    const RingSet simple = simplifiedRings(rings, 0.5);
+    REQUIRE(sameRingSet(simple, rings));
+    requireMeasuredArea(simple, 95.2);
 }
 
 TEST_CASE("simplifiedRing keeps the polygon minimum", "[core][AnnotationRegion]")
