@@ -1747,7 +1747,16 @@ struct MainWindow::Impl
                 owner->setWindowTitle(kApplicationTitle);
                 // No slide is open: the results the slide close kept go too.
                 detachResults();
-                QMessageBox::critical(owner, "Error", QString::fromStdString(message));
+                // Queued, because the box runs an event loop: shown from here
+                // it would hold back every later listener of this signal --
+                // the automation command waiting for this open among them --
+                // and loadingFinished, until the user dismisses it.
+                QMetaObject::invokeMethod(
+                    owner,
+                    [this, message]() {
+                        QMessageBox::critical(owner, "Error", QString::fromStdString(message));
+                    },
+                    Qt::QueuedConnection);
             });
 
         QObject::connect(viewportWidget, &ViewportWidget::slideClosed, owner, [this]() {

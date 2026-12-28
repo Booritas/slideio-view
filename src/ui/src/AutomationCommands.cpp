@@ -5,19 +5,36 @@
 #include "slideio/viewer/app/ResultsOverlayService.h"
 #include "slideio/viewer/ui/AutomationJson.h"
 #include "slideio/viewer/ui/BuildInfo.h"
+#include "slideio/viewer/ui/DriverFilters.h"
 #include "slideio/viewer/ui/MainWindow.h"
 #include "slideio/viewer/ui/ViewportController.h"
 #include "slideio/viewer/ui/ViewportWidget.h"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
+#include <QSize>
 #include <QString>
+#include <QStringList>
 
+#include <algorithm>
 #include <initializer_list>
+#include <limits>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 
 namespace slideio::viewer::ui
 {
@@ -47,6 +64,118 @@ QJsonObject typeSchema(std::initializer_list<const char*> names)
         types.append(QString::fromLatin1(name));
     }
     return {{QStringLiteral("type"), types}};
+}
+
+/// One parameter of a command. An undefined `fallback` means there is no default.
+QJsonObject paramSchema(const char* type, const QString& description,
+                        const QJsonValue& fallback = QJsonValue(QJsonValue::Undefined))
+{
+    QJsonObject schema{{QStringLiteral("type"), QString::fromLatin1(type)},
+                       {QStringLiteral("description"), description}};
+    if (!fallback.isUndefined()) {
+        schema.insert(QStringLiteral("default"), fallback);
+    }
+    return schema;
+}
+
+/// The schema of a command's params: these properties and no others.
+QJsonObject paramsSchema(const QJsonObject& properties, const QStringList& required = {})
+{
+    QJsonObject schema = objectSchema(properties);
+    schema.insert(QStringLiteral("additionalProperties"), false);
+    if (!required.isEmpty()) {
+        schema.insert(QStringLiteral("required"), QJsonArray::fromStringList(required));
+    }
+    return schema;
+}
+
+/// A nested object parameter whose every property is required.
+QJsonObject objectParamSchema(const QString& description, const QJsonObject& properties)
+{
+    QJsonObject schema = paramsSchema(properties, properties.keys());
+    schema.insert(QStringLiteral("description"), description);
+    return schema;
+}
+
+QJsonObject rectParamSchema(const QString& description)
+{
+    return objectParamSchema(
+        description,
+        {{QStringLiteral("x"), paramSchema("number", QStringLiteral("Left edge."))},
+         {QStringLiteral("y"), paramSchema("number", QStringLiteral("Top edge."))},
+         {QStringLiteral("width"), paramSchema("number", QStringLiteral("Width, above 0."))},
+         {QStringLiteral("height"), paramSchema("number", QStringLiteral("Height, above 0."))}});
+}
+
+QJsonObject expectedRevisionSchema()
+{
+    return paramSchema("integer", QStringLiteral("The revision this request is based on. When the viewer's state has "
+                                                 "changed since, nothing is done and StaleContext is returned."));
+}
+
+jsonrpc::CommandError invalidParam(const QString& name, const QString& message)
+{
+    return {jsonrpc::kInvalidParams, message, {{QStringLiteral("detail"), name}}};
+}
+
+/// `params[key]` as a whole number of at least `minimum`; nothing when absent.
+jsonrpc::Expected<std::optional<qint64>> readInteger(const QJsonObject& params, const QString& key, qint64 minimum)
+{
+    const QJsonValue value = params.value(key);
+    if (value.isUndefined()) {
+        return std::optional<qint64>();
+    }
+    // toInteger() answers its default for anything but a whole number, so two
+    // defaults tell a default apart from the same number stored.
+    const qint64 number = value.toInteger(0);
+    if (!value.isDouble() || number != value.toInteger(1) || number < minimum) {
+        return invalidParam(key, QStringLiteral("%1 must be a whole number, %2 or above.").arg(key).arg(minimum));
+    }
+    return std::optional<qint64>(number);
+}
+
+int clampedToInt(qint64 value)
+{
+    return static_cast<int>(std::clamp<qint64>(value, std::numeric_limits<int>::min(),
+                                               std::numeric_limits<int>::max()));
+}
+
+/// A string that must not be empty; nothing when absent.
+jsonrpc::Expected<std::optional<QString>> readText(const QJsonObject& params, const QString& key)
+{
+    const QJsonValue value = params.value(key);
+    if (value.isUndefined()) {
+        return std::optional<QString>();
+    }
+    if (value.toString().isEmpty()) {
+        return invalidParam(key, QStringLiteral("%1 must be a non-empty string.").arg(key));
+    }
+    return std::optional<QString>(value.toString());
+}
+
+/// Why a command that works on the shown scene cannot run now, if it cannot.
+std::optional<jsonrpc::CommandError> sceneRefusal(MainWindow& window)
+{
+    const ViewportWidget& viewport = window.viewport();
+    if (!viewport.isSlideOpen()) {
+        return jsonrpc::CommandError{jsonrpc::kNoSlide, QStringLiteral("No slide is open"), {}};
+    }
+    if (viewport.isAuxImageShown()) {
+        return jsonrpc::CommandError{jsonrpc::kNoSlide, QStringLiteral("An associated image is shown"), {}};
+    }
+    return std::nullopt;
+}
+
+/// The refusal of a request made against a state that has changed since.
+std::optional<jsonrpc::CommandError> staleRefusal(const MainWindow& window, std::optional<quint64> expectedRevision)
+{
+    if (!expectedRevision.has_value() || *expectedRevision == window.stateRevision()) {
+        return std::nullopt;
+    }
+    return jsonrpc::CommandError{
+        jsonrpc::kStaleContext,
+        QStringLiteral("The viewer's state has changed since revision %1").arg(*expectedRevision),
+        {{QStringLiteral("revision"), static_cast<qint64>(window.stateRevision())}}};
 }
 
 /// The current view, or null when no scene is drawn: nothing open, a slide
@@ -124,6 +253,351 @@ QJsonObject stateJson(MainWindow& window)
     };
 }
 
+/// The `slide.describe` result. Only while a scene is shown.
+QJsonObject currentSlideJson(MainWindow& window)
+{
+    const ViewportWidget& viewport = window.viewport();
+    const ViewportController* controller = viewport.controller();
+    const bool colorManaged = controller != nullptr && controller->colorMode() == core::ColorMode::Managed;
+    return slideJson(viewport.slideInfo(), viewport.currentSceneIndex(), viewport.currentSlideId(),
+                     window.calibration(), colorManaged);
+}
+
+bool hasScene(const core::SlideInfo& info, int index)
+{
+    return std::any_of(info.scenes.begin(), info.scenes.end(),
+                       [index](const core::SceneInfo& scene) { return scene.index == index; });
+}
+
+jsonrpc::CommandError sceneNotFound(int index)
+{
+    const QString item = QStringLiteral("scene %1").arg(index);
+    return {jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), {{QStringLiteral("detail"), item}}};
+}
+
+/// The one open a command may be waiting for. Opens are asynchronous, so the
+/// request is answered from the viewport's signals.
+class PendingOpen : public QObject
+{
+public:
+    explicit PendingOpen(MainWindow& window) : m_window(window) {}
+
+    /// Set while any open is under way, this object's or the user's.
+    std::optional<jsonrpc::CommandError> busyRefusal() const
+    {
+        if (!m_respond.has_value() && !m_window.slideLoadInFlight()) {
+            return std::nullopt;
+        }
+        return jsonrpc::CommandError{jsonrpc::kBusy,
+                                     QStringLiteral("The viewer is opening a slide"),
+                                     {{QStringLiteral("reason"), QStringLiteral("an open is in progress")}}};
+    }
+
+    void openFile(const std::string& path, const std::string& driverId, int scene, app::Responder respond)
+    {
+        begin(path, scene, std::move(respond));
+        m_window.openSlide(path, driverId);
+        // Only now: openSlide() releases the previous slide before it returns,
+        // and the loadingFinished that emits would read as "superseded".
+        listen();
+    }
+
+    void openScene(int scene, app::Responder respond)
+    {
+        begin(m_window.viewport().currentFilePath(), scene, std::move(respond));
+        startScene();
+    }
+
+private:
+    void begin(const std::string& path, int scene, app::Responder respond)
+    {
+        m_path = path;
+        m_scene = scene;
+        m_respond = std::move(respond);
+    }
+
+    void startScene()
+    {
+        if (!m_window.setScene(m_scene)) {
+            fail({jsonrpc::kFailed, QStringLiteral("Scene %1 could not be opened").arg(m_scene), {}});
+            return;
+        }
+        // After the call, for the reason given in openFile().
+        listen();
+    }
+
+    void listen()
+    {
+        ViewportWidget* viewport = &m_window.viewport();
+        connect(viewport, &ViewportWidget::slideOpened, this, [this](const std::string& path) { onOpened(path); });
+        connect(viewport, &ViewportWidget::errorOccurred, this, [this](const std::string& message) {
+            fail({jsonrpc::kFailed, QString::fromStdString(message), {}});
+        });
+        // Both outcomes above are emitted before loadingFinished and stop the
+        // listening, so arriving here means another open or a close came first.
+        connect(viewport, &ViewportWidget::loadingFinished, this, [this]() { failSuperseded(); });
+    }
+
+    void stopListening() { disconnect(&m_window.viewport(), nullptr, this, nullptr); }
+
+    void onOpened(const std::string& path)
+    {
+        if (path != m_path) {
+            return;
+        }
+        if (m_window.viewport().currentSceneIndex() == m_scene) {
+            const QJsonObject slide = currentSlideJson(m_window);
+            finish().result(slide);
+            return;
+        }
+        if (!hasScene(m_window.viewport().slideInfo(), m_scene)) {
+            fail(sceneNotFound(m_scene));
+            return;
+        }
+        // Not from inside this signal: the viewport is still installing the
+        // first scene, and its closing loadingFinished would take down the
+        // loading state of the second open. The request stays pending meanwhile.
+        stopListening();
+        QMetaObject::invokeMethod(this, [this]() { continueToScene(); }, Qt::QueuedConnection);
+    }
+
+    void continueToScene()
+    {
+        // The user may have closed the slide or opened something in between.
+        const ViewportWidget& viewport = m_window.viewport();
+        if (m_window.slideLoadInFlight() || sceneRefusal(m_window).has_value()
+            || viewport.currentFilePath() != m_path) {
+            failSuperseded();
+            return;
+        }
+        startScene();
+    }
+
+    /// Ends the wait and hands back the responder to answer.
+    app::Responder finish()
+    {
+        stopListening();
+        app::Responder respond = std::move(*m_respond);
+        m_respond.reset();
+        return respond;
+    }
+
+    void fail(const jsonrpc::CommandError& failure) { finish().error(failure); }
+
+    void failSuperseded()
+    {
+        fail({jsonrpc::kSuperseded, QStringLiteral("another open replaced this one"), {}});
+    }
+
+    MainWindow& m_window;
+    std::string m_path;
+    int m_scene = 0;
+    std::optional<app::Responder> m_respond; ///< set exactly while an open is pending
+};
+
+/// `value` kept within one slide length of the slide. The tile arithmetic casts
+/// positions to int, which a client's arbitrary number would overflow.
+double clampedCentre(double value, int slideLength)
+{
+    return std::clamp(value, -static_cast<double>(slideLength), 2.0 * slideLength);
+}
+
+/// Shows a slide rectangle, its centre clamped as clampedCentre() does.
+void showSlideRect(ViewportWidget& viewport, const core::Rect<double>& rect, double margin)
+{
+    // Far past what the minimum zoom can show, and small enough that the centre
+    // survives being stored as a corner.
+    constexpr double kMaxExtent = 1e9;
+    const core::SlideInfo& info = viewport.slideInfo();
+    const double centerX = clampedCentre(rect.x + rect.width / 2.0, info.width);
+    const double centerY = clampedCentre(rect.y + rect.height / 2.0, info.height);
+    core::RectF target;
+    target.width = std::min(rect.width, kMaxExtent);
+    target.height = std::min(rect.height, kMaxExtent);
+    target.x = centerX - target.width / 2.0;
+    target.y = centerY - target.height / 2.0;
+    viewport.showRect(target, margin);
+}
+
+struct SnapshotParams
+{
+    std::optional<core::Rect<double>> region;
+    int maxEdge = kDefaultSnapshotMaxEdge;
+    int waitMs = kDefaultSnapshotWaitMs;
+    bool overlays = true;
+    QString savePath; ///< empty: the picture goes into the answer
+    std::optional<quint64> expectedRevision;
+};
+
+jsonrpc::Expected<SnapshotParams> parseSnapshot(const QJsonObject& params)
+{
+    SnapshotParams out;
+    const QJsonValue region = params.value(QStringLiteral("region"));
+    if (!region.isUndefined()) {
+        const auto parsed = parseRect(region);
+        if (const auto* error = std::get_if<jsonrpc::CommandError>(&parsed)) {
+            return *error;
+        }
+        out.region = std::get<core::Rect<double>>(parsed);
+    }
+
+    const auto maxEdge = readInteger(params, QStringLiteral("maxEdge"), 1);
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&maxEdge)) {
+        return *error;
+    }
+    out.maxEdge = clampedToInt(std::get<0>(maxEdge).value_or(out.maxEdge));
+
+    const auto waitMs = readInteger(params, QStringLiteral("waitMs"), 0);
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&waitMs)) {
+        return *error;
+    }
+    out.waitMs = clampedToInt(std::get<0>(waitMs).value_or(out.waitMs));
+
+    const QJsonValue overlays = params.value(QStringLiteral("overlays"));
+    if (!overlays.isUndefined() && !overlays.isBool()) {
+        return invalidParam(QStringLiteral("overlays"), QStringLiteral("overlays must be true or false."));
+    }
+    out.overlays = overlays.toBool(true);
+
+    const auto savePath = readText(params, QStringLiteral("savePath"));
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&savePath)) {
+        return *error;
+    }
+    out.savePath = std::get<0>(savePath).value_or(QString());
+
+    const auto revision = readInteger(params, QStringLiteral("expectedRevision"), 0);
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&revision)) {
+        return *error;
+    }
+    if (const std::optional<qint64> number = std::get<0>(revision)) {
+        out.expectedRevision = static_cast<quint64>(*number);
+    }
+    return out;
+}
+
+/// `image` as a PNG whose longer edge is at most `maxEdge`; empty on failure.
+/// `size` receives the PNG's size in pixels.
+QByteArray encodeSnapshot(QImage image, int maxEdge, QSize& size)
+{
+    // Whatever alpha blending left in the framebuffer is not on the screen.
+    if (image.hasAlphaChannel()) {
+        image = image.convertToFormat(QImage::Format_RGB32);
+    }
+    // From the picture, not from the size computed at the request: the window
+    // may have been resized while the tiles loaded.
+    const auto target = snapshotTargetSize(image.size(), maxEdge);
+    if (const auto* wanted = std::get_if<QSize>(&target); wanted != nullptr && *wanted != image.size()) {
+        // Scaled before encoding: this is the UI thread, and a full-size
+        // framebuffer takes over a second to encode.
+        image = image.scaled(*wanted, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    size = image.size();
+
+    QByteArray png;
+    QBuffer buffer(&png);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
+        return {};
+    }
+    return png;
+}
+
+/// The system's reason when the file could not be written whole.
+std::optional<QString> writeFile(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return file.errorString();
+    }
+    // Flushed explicitly, because ~QFile cannot report a failure.
+    if (file.write(bytes) != bytes.size() || !file.flush()) {
+        return file.errorString();
+    }
+    return std::nullopt;
+}
+
+/// Answers a view.snapshot with the picture the viewport took.
+void answerSnapshot(MainWindow& window, const SnapshotParams& request, const QImage& image, bool complete,
+                    app::Responder respond)
+{
+    const QJsonObject view = currentViewJson(window).toObject();
+    if (image.isNull() || view.isEmpty()) {
+        respond.error(jsonrpc::kFailed, QStringLiteral("no frame could be captured"));
+        return;
+    }
+    QSize size;
+    const QByteArray png = encodeSnapshot(image, request.maxEdge, size);
+    if (png.isEmpty()) {
+        respond.error(jsonrpc::kFailed, QStringLiteral("the picture could not be encoded"));
+        return;
+    }
+
+    const QJsonValue rect = view.value(QStringLiteral("rect"));
+    QJsonObject result{
+        {QStringLiteral("png"), QJsonValue::Null},
+        {QStringLiteral("width"), size.width()},
+        {QStringLiteral("height"), size.height()},
+        {QStringLiteral("rect"), rect},
+        {QStringLiteral("scale"), size.width() / rect[QStringLiteral("width")].toDouble()},
+        {QStringLiteral("z"), view.value(QStringLiteral("z"))},
+        {QStringLiteral("t"), view.value(QStringLiteral("t"))},
+        {QStringLiteral("revision"), view.value(QStringLiteral("revision"))},
+        {QStringLiteral("complete"), complete},
+    };
+    if (request.savePath.isEmpty()) {
+        result.insert(QStringLiteral("png"), QString::fromLatin1(png.toBase64()));
+    } else {
+        const QString path = QFileInfo(request.savePath).absoluteFilePath();
+        if (const std::optional<QString> problem = writeFile(path, png)) {
+            respond.error(jsonrpc::kFailed, QStringLiteral("Could not write %1: %2").arg(path, *problem));
+            return;
+        }
+        result.insert(QStringLiteral("savedTo"), path);
+    }
+
+    if (!complete) {
+        // An error, so that a client cannot take stand-ins for tissue; the
+        // picture comes along for one that wants it anyway.
+        respond.error(jsonrpc::kTimeout,
+                      QStringLiteral("The view did not finish rendering within %1 ms").arg(request.waitMs), result);
+        return;
+    }
+    respond.result(result);
+}
+
+QJsonObject slideResultSchema()
+{
+    return objectSchema({{QStringLiteral("path"), typeSchema({"string"})},
+                         {QStringLiteral("driver"), typeSchema({"string"})},
+                         {QStringLiteral("slideId"), typeSchema({"string"})},
+                         {QStringLiteral("sceneIndex"), typeSchema({"integer"})},
+                         {QStringLiteral("sceneName"), typeSchema({"string"})},
+                         {QStringLiteral("width"), typeSchema({"integer"})},
+                         {QStringLiteral("height"), typeSchema({"integer"})},
+                         {QStringLiteral("brightfield"), typeSchema({"boolean"})},
+                         {QStringLiteral("channels"), typeSchema({"array"})},
+                         {QStringLiteral("zSlices"), typeSchema({"integer"})},
+                         {QStringLiteral("tFrames"), typeSchema({"integer"})},
+                         {QStringLiteral("levels"), typeSchema({"array"})},
+                         {QStringLiteral("magnification"), typeSchema({"number"})},
+                         {QStringLiteral("compression"), typeSchema({"string"})},
+                         {QStringLiteral("calibration"), typeSchema({"object"})},
+                         {QStringLiteral("scenes"), typeSchema({"array"})},
+                         {QStringLiteral("associatedImages"), typeSchema({"array"})},
+                         {QStringLiteral("colorManagement"), typeSchema({"boolean"})},
+                         {QStringLiteral("stain"), typeSchema({"object", "null"})}});
+}
+
+QJsonObject viewResultSchema()
+{
+    return objectSchema({{QStringLiteral("revision"), typeSchema({"integer"})},
+                         {QStringLiteral("rect"), typeSchema({"object"})},
+                         {QStringLiteral("center"), typeSchema({"object"})},
+                         {QStringLiteral("scale"), typeSchema({"number"})},
+                         {QStringLiteral("z"), typeSchema({"integer"})},
+                         {QStringLiteral("t"), typeSchema({"integer"})},
+                         {QStringLiteral("viewportSize"), typeSchema({"object"})}});
+}
+
 } // namespace
 
 static void registerViewer(app::AutomationServer& server, MainWindow& window)
@@ -152,9 +626,275 @@ static void registerViewer(app::AutomationServer& server, MainWindow& window)
         [&window](const QJsonObject&, app::Responder respond) { respond.result(stateJson(window)); });
 }
 
+static void registerSlideCommands(app::AutomationServer& server, MainWindow& window)
+{
+    // Shared by the handlers, so it lives as long as the server that holds
+    // them: past the viewport, whose destruction drops the connections.
+    const auto pending = std::make_shared<PendingOpen>(window);
+
+    server.registerCommand(
+        {QStringLiteral("slide.open"),
+         QStringLiteral("Opens a slide file in the viewer, replacing the open one, and waits until it is shown; "
+                        "returns slide.describe."),
+         paramsSchema(
+             {{QStringLiteral("path"),
+               paramSchema("string", QStringLiteral("Absolute path of the slide file, or of a DICOM folder."))},
+              {QStringLiteral("scene"),
+               paramSchema("integer", QStringLiteral("Index of the scene to show, as listed in scenes."), 0)},
+              {QStringLiteral("driver"),
+               paramSchema("string", QStringLiteral("SlideIO driver to open the file with, such as SVS or CZI. "
+                                                    "Chosen from the path when omitted."))}},
+             {QStringLiteral("path")}),
+         slideResultSchema()},
+        [&window, pending](const QJsonObject& params, app::Responder respond) {
+            const auto path = readText(params, QStringLiteral("path"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&path)) {
+                respond.error(*error);
+                return;
+            }
+            const std::optional<QString>& file = std::get<0>(path);
+            if (!file.has_value()) {
+                respond.error(invalidParam(QStringLiteral("path"), QStringLiteral("path is required.")));
+                return;
+            }
+            const auto scene = readInteger(params, QStringLiteral("scene"), 0);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&scene)) {
+                respond.error(*error);
+                return;
+            }
+            const auto driver = readText(params, QStringLiteral("driver"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&driver)) {
+                respond.error(*error);
+                return;
+            }
+            if (const auto busy = pending->busyRefusal()) {
+                respond.error(*busy);
+                return;
+            }
+            const std::optional<QString>& driverId = std::get<0>(driver);
+            pending->openFile(file->toStdString(),
+                              (driverId.has_value() ? *driverId : driverIdForPath(*file)).toStdString(),
+                              clampedToInt(std::get<0>(scene).value_or(0)), std::move(respond));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("slide.close"),
+         QStringLiteral("Closes the open slide, saving its annotations; does nothing when no slide is open."),
+         noParamsSchema(), objectSchema({})},
+        [&window](const QJsonObject&, app::Responder respond) {
+            window.closeSlide();
+            respond.result(QJsonObject());
+        });
+
+    server.registerCommand(
+        {QStringLiteral("slide.describe"),
+         QStringLiteral("Describes the open slide: size in level-0 pixels, channels, Z slices and time frames, zoom "
+                        "levels, magnification, pixel size and scenes."),
+         noParamsSchema(), slideResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            respond.result(currentSlideJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("slide.set_scene"),
+         QStringLiteral("Switches to another scene of the open slide and waits until it is shown; returns "
+                        "slide.describe."),
+         paramsSchema({{QStringLiteral("index"),
+                        paramSchema("integer", QStringLiteral("The scene's index, as listed in scenes."))}},
+                      {QStringLiteral("index")}),
+         slideResultSchema()},
+        [&window, pending](const QJsonObject& params, app::Responder respond) {
+            const auto parsed =
+                readInteger(params, QStringLiteral("index"), std::numeric_limits<int>::min());
+            const auto* index = std::get_if<std::optional<qint64>>(&parsed);
+            if (index == nullptr || !index->has_value()) {
+                respond.error(invalidParam(QStringLiteral("index"), QStringLiteral("index must be a whole number.")));
+                return;
+            }
+            // Before the scene check: while an open is under way no slide is
+            // open, and "busy" is the answer that tells the client to wait.
+            if (const auto busy = pending->busyRefusal()) {
+                respond.error(*busy);
+                return;
+            }
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const int scene = clampedToInt(**index);
+            const ViewportWidget& viewport = window.viewport();
+            if (!hasScene(viewport.slideInfo(), scene)) {
+                respond.error(sceneNotFound(scene));
+                return;
+            }
+            if (scene == viewport.currentSceneIndex()) {
+                respond.result(currentSlideJson(window));
+                return;
+            }
+            pending->openScene(scene, std::move(respond));
+        });
+}
+
+static void registerViewCommands(app::AutomationServer& server, MainWindow& window)
+{
+    server.registerCommand(
+        {QStringLiteral("view.get"),
+         QStringLiteral("Reports the visible slide rectangle in level-0 pixels, its centre, the scale in screen pixels "
+                        "per slide pixel, and the Z slice and time frame."),
+         noParamsSchema(), viewResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            respond.result(currentViewJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("view.navigate"),
+         QStringLiteral("Moves the view to a slide rectangle, or to a centre and scale, and selects the Z slice and "
+                        "time frame; give at least one of rect, center, scale, z and t; returns view.get."),
+         paramsSchema(
+             {{QStringLiteral("rect"),
+               rectParamSchema(QStringLiteral("Slide rectangle to fit in the view, in level-0 pixels. Not together "
+                                              "with center or scale."))},
+              {QStringLiteral("center"),
+               objectParamSchema(QStringLiteral("Slide point to centre the view on, in level-0 pixels, kept within one "
+                                                "slide size of the slide. The current centre when omitted."),
+                                 {{QStringLiteral("x"), paramSchema("number", QStringLiteral("Column."))},
+                                  {QStringLiteral("y"), paramSchema("number", QStringLiteral("Row."))}})},
+              {QStringLiteral("scale"),
+               paramSchema("number", QStringLiteral("Screen pixels per slide pixel, above 0, clamped to the viewer's "
+                                                    "zoom limits. The current scale when omitted."))},
+              {QStringLiteral("z"),
+               paramSchema("integer", QStringLiteral("Z slice, from 0. The current one when omitted."))},
+              {QStringLiteral("t"),
+               paramSchema("integer", QStringLiteral("Time frame, from 0. The current one when omitted."))},
+              {QStringLiteral("margin"),
+               paramSchema("number",
+                           QStringLiteral("Share of the view left free on each side of rect, from 0 to 0.45."),
+                           kDefaultNavigateMargin)},
+              {QStringLiteral("expectedRevision"), expectedRevisionSchema()}}),
+         viewResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            ViewportWidget& viewport = window.viewport();
+            const core::SlideInfo& info = viewport.slideInfo();
+            const auto parsed = parseNavigate(params, info.numZSlices, info.numTFrames);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&parsed)) {
+                respond.error(*error);
+                return;
+            }
+            const NavigateParams& request = std::get<NavigateParams>(parsed);
+            if (const auto stale = staleRefusal(window, request.expectedRevision)) {
+                respond.error(*stale);
+                return;
+            }
+
+            if (request.z.has_value() || request.t.has_value()) {
+                window.setZT(request.z.value_or(viewport.currentZSlice()),
+                             request.t.value_or(viewport.currentTFrame()));
+            }
+            if (request.rect.has_value()) {
+                showSlideRect(viewport, *request.rect, request.margin);
+            } else if (request.centerX.has_value() || request.scale.has_value()) {
+                const core::Viewport& view = viewport.controller()->viewport();
+                viewport.setView(clampedCentre(request.centerX.value_or(view.centerX()), info.width),
+                                 clampedCentre(request.centerY.value_or(view.centerY()), info.height),
+                                 request.scale.value_or(view.scale()));
+            }
+            respond.result(currentViewJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("view.fit"), QStringLiteral("Fits the whole slide in the view; returns view.get."),
+         noParamsSchema(), viewResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            window.viewport().fitToSlide();
+            respond.result(currentViewJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("view.snapshot"),
+         QStringLiteral("Takes a PNG picture of the view as the user sees it, after moving to region when one is "
+                        "given, and waits for its tiles; a view still incomplete after waitMs is a Timeout error whose "
+                        "data holds the picture so far."),
+         paramsSchema(
+             {{QStringLiteral("region"),
+               rectParamSchema(QStringLiteral("Slide rectangle to move the view to first, in level-0 pixels. The "
+                                              "picture shows the whole view around it; rect in the result says what it "
+                                              "spans."))},
+              {QStringLiteral("maxEdge"),
+               paramSchema("integer",
+                           QStringLiteral("Longest edge of the picture in pixels, from 1; values above %1 count as %1. "
+                                          "The picture is never enlarged.")
+                               .arg(kMaxSnapshotMaxEdge),
+                           kDefaultSnapshotMaxEdge)},
+              {QStringLiteral("waitMs"),
+               paramSchema("integer", QStringLiteral("Longest time to wait for the view to finish, in milliseconds."),
+                           kDefaultSnapshotWaitMs)},
+              {QStringLiteral("overlays"),
+               paramSchema("boolean", QStringLiteral("Whether annotations and processing results are in the picture."),
+                           true)},
+              {QStringLiteral("savePath"),
+               paramSchema("string", QStringLiteral("Absolute path of a PNG file to write, replacing an existing one, "
+                                                    "instead of returning the picture."))},
+              {QStringLiteral("expectedRevision"), expectedRevisionSchema()}}),
+         objectSchema({{QStringLiteral("png"), typeSchema({"string", "null"})},
+                       {QStringLiteral("width"), typeSchema({"integer"})},
+                       {QStringLiteral("height"), typeSchema({"integer"})},
+                       {QStringLiteral("rect"), typeSchema({"object"})},
+                       {QStringLiteral("scale"), typeSchema({"number"})},
+                       {QStringLiteral("z"), typeSchema({"integer"})},
+                       {QStringLiteral("t"), typeSchema({"integer"})},
+                       {QStringLiteral("revision"), typeSchema({"integer"})},
+                       {QStringLiteral("complete"), typeSchema({"boolean"})},
+                       {QStringLiteral("savedTo"), typeSchema({"string"})}})},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto parsed = parseSnapshot(params);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&parsed)) {
+                respond.error(*error);
+                return;
+            }
+            const SnapshotParams request = std::get<SnapshotParams>(parsed);
+            if (const auto stale = staleRefusal(window, request.expectedRevision)) {
+                respond.error(*stale);
+                return;
+            }
+            ViewportWidget& viewport = window.viewport();
+            if (request.region.has_value()) {
+                showSlideRect(viewport, *request.region, kDefaultNavigateMargin);
+            }
+            viewport.requestSnapshot(
+                request.waitMs, request.overlays,
+                [self = QPointer<MainWindow>(&window), request, respond](const QImage& image, bool complete) {
+                    if (!self.isNull()) {
+                        answerSnapshot(*self, request, image, complete, respond);
+                    }
+                });
+        });
+}
+
 void registerViewerCommands(app::AutomationServer& server, MainWindow& window)
 {
     registerViewer(server, window);
+    registerSlideCommands(server, window);
+    registerViewCommands(server, window);
 }
 
 } // namespace slideio::viewer::ui
