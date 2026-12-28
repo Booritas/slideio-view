@@ -98,7 +98,7 @@ TEST_CASE("every skip reason has its line", "[ui][ImportSummary]")
     CHECK(contains(text, "112"));
     CHECK(contains(text, "detection"));
     CHECK(contains(text, "5 with an unsupported geometry"));
-    CHECK(contains(text, "2 with invalid coordinates"));
+    CHECK(contains(text, "2 with invalid geometry"));
     CHECK(contains(text, "4 nested objects"));
 }
 

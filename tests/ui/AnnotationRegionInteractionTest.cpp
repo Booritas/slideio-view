@@ -1,5 +1,8 @@
 #include "slideio/viewer/ui/AnnotationRegionInteraction.h"
 
+#include "slideio/viewer/core/AnnotationGeometry.h"
+#include "slideio/viewer/core/AnnotationMeasurement.h"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
@@ -13,7 +16,7 @@ using namespace slideio::viewer::ui;
 namespace
 {
 
-const char* const kEraseText = "Hold Alt or Ctrl over the selected polygon to erase from it.";
+const char* const kEraseText = "Hold Alt or Ctrl over the selected polygon or region to erase from it.";
 const char* const kCrossingText = "This shape crosses itself; the brush can only edit a shape that is one piece.";
 
 core::Annotation square()
@@ -155,6 +158,20 @@ TEST_CASE("a region whose hole crosses the outer ring is refused", "[ui][Annotat
     CHECK(decision.refusal == QString(kCrossingText));
 }
 
+TEST_CASE("a region whose rings are not nested is refused, though none cross", "[ui][AnnotationRegionInteraction]")
+{
+    // A hole beside the outer ring: a stamp would be refused as a split.
+    const core::Annotation shape = holedSquare({{20.0, 3.0}, {23.0, 3.0}, {23.0, 6.0}, {20.0, 6.0}});
+    REQUIRE_FALSE(core::isSelfIntersecting(core::outline(shape.geometry())));
+    for (const Qt::KeyboardModifier modifier : {Qt::NoModifier, Qt::AltModifier}) {
+        const auto decision = regionStrokeTarget(&shape, true, QString(), modifier);
+        CHECK(decision.target == StrokeTarget::Refused);
+        CHECK(decision.refusal == QString(kCrossingText));
+        CHECK_FALSE(decision.pansWhenRefused);
+    }
+    CHECK(regionStrokeTarget(&shape, false, QString(), Qt::NoModifier).target == StrokeTarget::NewShape);
+}
+
 TEST_CASE("brushRadiusSlide converts a screen diameter to a slide radius", "[ui][AnnotationRegionInteraction]")
 {
     CHECK(brushRadiusSlide(40, 2.0) == 10.0);
@@ -272,10 +289,11 @@ TEST_CASE("a refused stamp says why and a stamp that changed nothing is silent",
 
 TEST_CASE("a refused addition is not described as erasing", "[ui][AnnotationRegionInteraction]")
 {
-    // Shift+drag starting outside the selected shape: the first stamps are
-    // disjoint from it, which the arithmetic also reports as a split.
+    // The arithmetic gives one answer for a stamp apart from the shape, as a
+    // Shift+drag from outside begins, and for one that touches it and closes a
+    // chain of touching rings, so the text must be true of both.
     CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false, StrokeTarget::EditSelected)
-          == "That does not touch the selected shape; a shape is one piece.");
+          == "Adding there would leave the shape in two pieces; a shape is one piece.");
 }
 
 TEST_CASE("a refused addition to a new shape does not mention a selected one", "[ui][AnnotationRegionInteraction]")
