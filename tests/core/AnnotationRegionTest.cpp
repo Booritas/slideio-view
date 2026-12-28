@@ -334,6 +334,36 @@ TEST_CASE("a pinched hole around an island is WouldSplit", "[core][AnnotationReg
     requireRefusal(regionDifference(rings, square(1, 4, 1)), RegionRefusal::WouldSplit);
 }
 
+// The three cells leave a hole at (2,1) that touches the outer ring at (2,1) and (3,1): the part above it hangs on by
+// two points. Accepting that made a shape that refused every later stamp, even one that missed it.
+TEST_CASE("a hole touching the outer ring at two points is WouldSplit", "[core][AnnotationRegion]")
+{
+    const std::vector<PolygonGeometry> cells{square(2, 1, 1), square(3, 0, 1), square(1, 0, 1)};
+    for (const std::vector<std::size_t>& order : std::vector<std::vector<std::size_t>>{
+             {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}) {
+        RingSet rings = solid(square(0, 0, 4));
+        for (std::size_t i = 0; i < 2; ++i) {
+            const RegionEdit edit = regionDifference(rings, cells[order[i]]);
+            REQUIRE(edit.refusal == RegionRefusal::None);
+            rings = *edit.rings;
+        }
+        requireRefusal(regionDifference(rings, cells[order[2]]), RegionRefusal::WouldSplit);
+    }
+}
+
+// What is accepted must stay editable: a hole touching at one point.
+TEST_CASE("a region with a touching hole takes further stamps", "[core][AnnotationRegion]")
+{
+    const PolygonGeometry diamond{{PointF{0, 5}, PointF{2, 3}, PointF{4, 5}, PointF{2, 7}}, true};
+    const RegionEdit edit = regionDifference(solid(square()), diamond);
+    requireAccepted(edit, 1);
+
+    requireRefusal(regionDifference(*edit.rings, disc({50, 50}, 2)), RegionRefusal::NoChange);
+    const RegionEdit notched = regionDifference(*edit.rings, square(9, 9, 1));
+    requireAccepted(notched, 1);
+    requireMeasuredArea(*notched.rings, 91.0);
+}
+
 TEST_CASE("two lobes joined at a point stay WouldSplit", "[core][AnnotationRegion]")
 {
     requireRefusal(regionUnion(solid(square(0, 0, 4)), square(4, 4, 4)), RegionRefusal::WouldSplit);
