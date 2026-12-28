@@ -2,6 +2,7 @@
 
 #include "slideio/viewer/core/AnnotationCategories.h"
 #include "slideio/viewer/core/AnnotationGeometry.h"
+#include "slideio/viewer/core/AnnotationMeasurement.h"
 #include "slideio/viewer/core/AnnotationSerialization.h"
 #include "slideio/viewer/core/Iso8601.h"
 
@@ -263,7 +264,6 @@ using InJson = nlohmann::json;
 enum class GeometrySkip
 {
     None,
-    Holes,
     Unsupported,
     Invalid,
 };
@@ -333,8 +333,8 @@ bool readPositions(const InJson& value, std::vector<PointF>& out)
     return true;
 }
 
-/// A polygon's exterior ring, its closing repeat dropped, or false when it
-/// has fewer vertices than a saved polygon may or no finite extent. Counted,
+/// One ring of a polygon, its closing repeat dropped, or false when it has
+/// fewer vertices than a saved polygon may or no finite extent. Counted,
 /// not de-duplicated: the serializer counts stored vertices, and a degenerate
 /// polygon this application saved and exported must come back.
 bool readRing(const InJson& value, std::vector<PointF>& out)
@@ -402,17 +402,44 @@ const InJson& coordinatesOf(const InJson& geometry)
     return coordinates != nullptr ? *coordinates : absent();
 }
 
-/// A Polygon's rings. Holes are refused before validity, so a holed polygon
-/// is reported as holed even when its holes are also malformed.
-GeometrySkip readPolygonRings(const InJson& coordinates, std::vector<PointF>& exterior)
+/// True when any two of a polygon's rings cross or run along each other. One
+/// ring crossing itself is not asked about: such a trace is valid data here,
+/// with holes as without.
+bool anyRingsCross(const Ring& exterior, const std::vector<Ring>& holes)
 {
-    if (!coordinates.is_array() || coordinates.empty()) {
+    for (std::size_t i = 0; i < holes.size(); ++i) {
+        if (ringsCross(exterior, holes[i])) {
+            return true;
+        }
+        for (std::size_t j = i + 1; j < holes.size(); ++j) {
+            if (ringsCross(holes[i], holes[j])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// A Polygon's rings, the exterior first. One bad ring makes the whole polygon
+/// invalid: dropping a malformed hole would claim an area the file excludes.
+/// The rings must also fit together, because an import is the only way a
+/// region whose rings do not can arrive from outside.
+GeometrySkip readPolygonRings(const InJson& coordinates, Ring& exterior, std::vector<Ring>& holes)
+{
+    holes.clear();
+    if (!coordinates.is_array() || coordinates.empty() || !readRing(coordinates[0], exterior)) {
         return GeometrySkip::Invalid;
     }
-    if (coordinates.size() > 1) {
-        return GeometrySkip::Holes;
+    holes.reserve(coordinates.size() - 1);
+    for (std::size_t i = 1; i < coordinates.size(); ++i) {
+        Ring hole;
+        if (!readRing(coordinates[i], hole)) {
+            return GeometrySkip::Invalid;
+        }
+        holes.push_back(std::move(hole));
     }
-    return readRing(coordinates[0], exterior) ? GeometrySkip::None : GeometrySkip::Invalid;
+    return ringsNested(exterior, holes) && !anyRingsCross(exterior, holes) ? GeometrySkip::None
+                                                                           : GeometrySkip::Invalid;
 }
 
 /// The coordinates of each part: `coordinates` itself for a single geometry,
@@ -474,22 +501,16 @@ GeometryRead readGeometry(const InJson& geometry)
         if (polygons.empty()) {
             return skipped(GeometrySkip::Invalid);
         }
-        // Every part is looked at, so a holed part is reported as holed even
-        // after an invalid one.
-        GeometrySkip worst = GeometrySkip::None;
         for (const InJson* polygon : polygons) {
-            std::vector<PointF> ring;
-            const GeometrySkip skip = readPolygonRings(*polygon, ring);
-            if (skip == GeometrySkip::Holes) {
-                worst = GeometrySkip::Holes;
-            } else if (skip == GeometrySkip::Invalid && worst == GeometrySkip::None) {
-                worst = GeometrySkip::Invalid;
-            } else if (skip == GeometrySkip::None) {
-                read.parts.push_back(closedAreaFrom(std::move(ring)));
+            Ring exterior;
+            std::vector<Ring> holes;
+            const GeometrySkip skip = readPolygonRings(*polygon, exterior, holes);
+            if (skip != GeometrySkip::None) {
+                return skipped(skip);
             }
-        }
-        if (worst != GeometrySkip::None) {
-            return skipped(worst);
+            // Only a polygon without holes can be a rectangle.
+            read.parts.push_back(holes.empty() ? closedAreaFrom(std::move(exterior))
+                                               : normalizedRegion(std::move(exterior), std::move(holes)));
         }
     } else {
         return skipped(GeometrySkip::Unsupported);
@@ -507,14 +528,21 @@ std::optional<AnnotationGeometry> readExportedShape(const std::string& slideioTy
     const std::string type = stringMember(geometry, "type");
     const InJson& coordinates = coordinatesOf(geometry);
 
-    if (type == "Polygon" && (slideioType == "rectangle" || slideioType == "ellipse" || slideioType == "polygon")) {
-        std::vector<PointF> ring;
-        if (readPolygonRings(coordinates, ring) != GeometrySkip::None) {
+    if (type == "Polygon" && (slideioType == "polygon" || slideioType == "region")) {
+        Ring exterior;
+        std::vector<Ring> holes;
+        if (readPolygonRings(coordinates, exterior, holes) != GeometrySkip::None) {
             return std::nullopt;
         }
-        if (slideioType == "polygon") {
-            // Kept a polygon even when it happens to be an axis-aligned box.
-            return AnnotationGeometry{PolygonGeometry{std::move(ring), true}};
+        // The rings decide between the two, not the tag. Without holes it is
+        // kept a polygon even when it happens to be an axis-aligned box.
+        return normalizedRegion(std::move(exterior), std::move(holes));
+    }
+    if (type == "Polygon" && (slideioType == "rectangle" || slideioType == "ellipse")) {
+        // Neither has holes, so more than one ring is some other shape.
+        Ring ring;
+        if (!coordinates.is_array() || coordinates.size() != 1 || !readRing(coordinates[0], ring)) {
+            return std::nullopt;
         }
         if (slideioType == "rectangle" && !isBoxOutline(ring)) {
             return std::nullopt;
@@ -814,9 +842,6 @@ void readFeature(const InJson& feature, std::chrono::system_clock::time_point im
         read = readGeometry(geometry);
     }
     switch (read.skip) {
-    case GeometrySkip::Holes:
-        ++result.withHoles;
-        return;
     case GeometrySkip::Unsupported:
         ++result.unsupportedGeometry;
         return;

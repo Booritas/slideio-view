@@ -57,13 +57,12 @@ struct AnnotationImportResult
     /// Shapes of a type the viewer has no counterpart for, by the file's own
     /// name for the type -- an ASAP Type it does not know.
     std::map<std::string, int> unsupportedTypes;
-    /// A polygon with an interior ring, which the viewer has no shape for.
-    int withHoles = 0;
     /// A GeometryCollection, a null geometry, or a type GeoJSON does not define.
     int unsupportedGeometry = 0;
     /// Coordinates that are not finite numbers, or too few of them for the
     /// shape -- the serializer's own minimums, so every annotation returned
-    /// is one the application can save.
+    /// is one the application can save. Also a polygon whose holes do not lie
+    /// inside it, or whose rings cross each other.
     int invalidGeometry = 0;
     /// QuPath `childObjects`, counted recursively. Not objects of the file's
     /// top level, so outside the accounting identity above.

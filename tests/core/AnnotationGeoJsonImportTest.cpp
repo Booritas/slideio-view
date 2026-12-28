@@ -76,7 +76,7 @@ Annotation only(const std::string& geometry, const std::string& properties = "{}
 
 int skippedCount(const AnnotationImportResult& r)
 {
-    int total = r.withHoles + r.unsupportedGeometry + r.invalidGeometry;
+    int total = r.unsupportedGeometry + r.invalidGeometry;
     for (const auto& [kind, count] : r.skippedObjectTypes) {
         total += count;
     }
@@ -94,6 +94,11 @@ bool samePoints(const std::vector<PointF>& a, const std::vector<PointF>& b)
         }
     }
     return true;
+}
+
+bool sameRings(const std::vector<Ring>& a, const std::vector<Ring>& b)
+{
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), samePoints);
 }
 
 bool sameColor(const Color& a, const Color& b)
@@ -130,6 +135,9 @@ TEST_CASE("every type round-trips through export and import", "[core][GeoJsonImp
         styled("pt", PointGeometry{PointF{5, 6}}),
         styled("ar", ArrowGeometry{PointF{9, 8}, PointF{1, 2}}),
         styled("deg", PolygonGeometry{{PointF{0, 0}, PointF{0, 0}, PointF{5, 5}}, true}),
+        styled("reg", RegionGeometry{{PointF{0, 0}, PointF{20.5, 0}, PointF{20.5, 20}, PointF{0, 20}},
+                                     {{PointF{2, 2}, PointF{5.25, 2}, PointF{5, 5}},
+                                      {PointF{10, 10}, PointF{10, 14}, PointF{14, 14}, PointF{14, 10}}}}),
     };
     const GeoJsonExportResult exported = annotationsToGeoJson(original, GeoJsonExportContext{}, kImportedAt);
     REQUIRE(exported.error.empty());
@@ -151,7 +159,7 @@ TEST_CASE("every type round-trips through export and import", "[core][GeoJsonImp
             CHECK(b.width == Catch::Approx(a.width).margin(1e-9));
             CHECK(b.height == Catch::Approx(a.height).margin(1e-9));
         } else {
-            CHECK(samePoints(outline(after.geometry()).rings[0], outline(before.geometry()).rings[0]));
+            CHECK(sameRings(outline(after.geometry()).rings, outline(before.geometry()).rings));
         }
         CHECK(after.properties().label == before.properties().label);
         CHECK(after.properties().classification == before.properties().classification);
@@ -272,6 +280,18 @@ TEST_CASE("a QuPath file maps by geometry", "[core][GeoJsonImport]")
     REQUIRE(point != nullptr);
     CHECK(point->position.x == 7.5);
     CHECK(point->position.y == 8.5);
+
+    // QuPath's brush writes a tissue annotation's holes as interior rings.
+    const Annotation tissue = only(R"({"type":"Polygon","coordinates":[[[0,0],[40,0],[40,30],[0,30],[0,0]],)"
+                                   R"([[5,5],[5,10],[10,10],[5,5]],[[20,5],[20,15],[30,15],[30,5],[20,5]]]})",
+                                   props);
+    const auto* region = std::get_if<RegionGeometry>(&tissue.geometry());
+    REQUIRE(region != nullptr);
+    CHECK(samePoints(region->outer, {PointF{0, 0}, PointF{40, 0}, PointF{40, 30}, PointF{0, 30}}));
+    CHECK(sameRings(region->holes, {{PointF{5, 5}, PointF{5, 10}, PointF{10, 10}},
+                                    {PointF{20, 5}, PointF{20, 15}, PointF{30, 15}, PointF{30, 5}}}));
+    CHECK(tissue.properties().label == "Region");
+    CHECK(tissue.properties().classification == "Stroma");
 }
 
 TEST_CASE("multi-part geometries become one annotation per part", "[core][GeoJsonImport]")
@@ -310,20 +330,136 @@ TEST_CASE("multi-part geometries become one annotation per part", "[core][GeoJso
     }
 }
 
-TEST_CASE("holes, collections and null geometry are skipped under their reasons", "[core][GeoJsonImport]")
+TEST_CASE("a polygon with holes imports as a region", "[core][GeoJsonImport]")
+{
+    const AnnotationImportResult result = readOk(collection({feature(
+        R"({"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[3,2],[3,3],[2,2]]]})")}));
+    CHECK(result.featuresImported == 1);
+    CHECK(result.featuresRead == result.featuresImported + skippedCount(result));
+    REQUIRE(result.annotations.size() == 1);
+    const auto* region = std::get_if<RegionGeometry>(&result.annotations[0].geometry());
+    REQUIRE(region != nullptr);
+    CHECK(region->outer.size() == 4);
+    REQUIRE(region->holes.size() == 1);
+    CHECK(samePoints(region->holes[0], {PointF{2, 2}, PointF{3, 2}, PointF{3, 3}}));
+}
+
+TEST_CASE("multi-polygon parts with holes become one region or polygon each", "[core][GeoJsonImport]")
+{
+    const AnnotationImportResult result = readOk(collection({feature(
+        R"({"type":"MultiPolygon","coordinates":[[[[0,0],[9,0],[5,7],[0,0]]],)"
+        R"([[[20,0],[29,0],[25,7],[20,0]],[[21,1],[22,1],[22,2],[21,1]]]]})",
+        "{}", R"("p")")}));
+    CHECK(result.featuresImported == 1);
+    REQUIRE(result.annotations.size() == 2);
+    CHECK(std::holds_alternative<PolygonGeometry>(result.annotations[0].geometry()));
+    const auto* region = std::get_if<RegionGeometry>(&result.annotations[1].geometry());
+    REQUIRE(region != nullptr);
+    CHECK(region->holes.size() == 1);
+    REQUIRE(result.idSeeds.size() == 2);
+    CHECK_FALSE(result.idSeeds[0].empty());
+    CHECK_FALSE(result.idSeeds[1].empty());
+    CHECK(result.idSeeds[0] != result.idSeeds[1]);
+}
+
+TEST_CASE("collections and null geometry are skipped as unsupported", "[core][GeoJsonImport]")
 {
     const AnnotationImportResult result = readOk(collection({
-        feature(R"({"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[3,2],[3,3],[2,2]]]})"),
-        feature(R"({"type":"MultiPolygon","coordinates":[[[[0,0],[9,0],[5,7],[0,0]]],)"
-                R"([[[20,0],[29,0],[25,7],[20,0]],[[21,1],[22,1],[22,2],[21,1]]]]})"),
         feature(R"({"type":"GeometryCollection","geometries":[]})"),
         feature("null"),
     }));
     CHECK(result.annotations.empty());
-    CHECK(result.withHoles == 2);
     CHECK(result.unsupportedGeometry == 2);
-    CHECK(result.featuresRead == 4);
+    CHECK(result.featuresRead == 2);
     CHECK(result.featuresImported == 0);
+}
+
+namespace
+{
+
+/// Requires a Polygon with these rings to be counted as invalid geometry.
+void checkInvalidPolygon(const std::string& coordinates)
+{
+    INFO(coordinates);
+    const AnnotationImportResult result =
+        readOk(collection({feature(R"({"type":"Polygon","coordinates":)" + coordinates + "}")}));
+    CHECK(result.invalidGeometry == 1);
+    CHECK(result.featuresRead == 1);
+    CHECK(result.featuresImported == 0);
+    CHECK(result.annotations.empty());
+}
+
+} // namespace
+
+TEST_CASE("a hole outside its exterior is invalid geometry", "[core][GeoJsonImport]")
+{
+    checkInvalidPolygon("[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[20,20],[22,20],[22,22],[20,20]]]");
+}
+
+TEST_CASE("a malformed hole makes the whole feature invalid", "[core][GeoJsonImport]")
+{
+    // Never a region missing one hole: that would claim tissue the file excludes.
+    const std::string valid = "[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[3,2],[3,3],[2,2]],";
+    checkInvalidPolygon("[" + valid + "[[5,5],[6,6],[5,5]]]");
+    checkInvalidPolygon("[" + valid + "[]]");
+    checkInvalidPolygon("[" + valid + R"([[5,5],["x",5],[6,6],[5,5]]])");
+}
+
+TEST_CASE("rings that cross or share an edge are invalid geometry", "[core][GeoJsonImport]")
+{
+    // A band across a notch: every vertex of it is inside the exterior and no
+    // exterior vertex is inside it, so only the crossing edges give it away.
+    checkInvalidPolygon("[[[0,0],[10,0],[10,10],[6,10],[5,4],[4,10],[0,10],[0,0]],[[2,6],[8,6],[8,7],[2,7],[2,6]]]");
+    checkInvalidPolygon("[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[0,2],[4,2],[4,6],[0,6],[0,2]]]");
+    // Two holes in a plus sign.
+    checkInvalidPolygon("[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[1,4],[9,4],[9,6],[1,6],[1,4]],"
+                        "[[4,1],[6,1],[6,9],[4,9],[4,1]]]");
+}
+
+TEST_CASE("an exterior that crosses itself keeps its holes", "[core][GeoJsonImport]")
+{
+    // A self-crossing trace is valid data without holes, and so with them: the
+    // import refuses rings that cross each other, not a ring that crosses itself.
+    const Annotation bowtie = only(
+        R"({"type":"Polygon","coordinates":[[[0,0],[10,10],[10,0],[0,10],[0,0]],[[1,4],[2,5],[1,6],[1,4]]]})");
+    CHECK(bowtie.type() == AnnotationType::Region);
+}
+
+TEST_CASE("a hole whose first vertex lies on the exterior is nested", "[core][GeoJsonImport]")
+{
+    const Annotation touching = only(
+        R"({"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],)"
+        R"([[0,5],[2,3],[4,5],[2,7],[0,5]]]})");
+    const auto* region = std::get_if<RegionGeometry>(&touching.geometry());
+    REQUIRE(region != nullptr);
+    CHECK(region->holes.size() == 1);
+}
+
+TEST_CASE("a region tagged feature with one ring imports as a polygon", "[core][GeoJsonImport]")
+{
+    // An axis-aligned box, which only the tag keeps from becoming a rectangle.
+    const Annotation filled = only(R"({"type":"Polygon","coordinates":[[[0,0],[40,0],[40,30],[0,30],[0,0]]]})",
+                                   R"({"slideio":{"type":"region"}})");
+    CHECK(filled.type() == AnnotationType::Polygon);
+}
+
+TEST_CASE("a polygon tagged feature with holes imports as a region", "[core][GeoJsonImport]")
+{
+    const Annotation holed = only(
+        R"({"type":"Polygon","coordinates":[[[0,0],[40,0],[20,30],[0,0]],[[18,5],[22,5],[20,9],[18,5]]]})",
+        R"({"slideio":{"type":"polygon"}})");
+    CHECK(holed.type() == AnnotationType::Region);
+}
+
+TEST_CASE("a rectangle tagged feature with holes imports as a region", "[core][GeoJsonImport]")
+{
+    for (const std::string tag : {"rectangle", "ellipse"}) {
+        INFO(tag);
+        const Annotation holed = only(
+            R"({"type":"Polygon","coordinates":[[[0,0],[40,0],[40,30],[0,30],[0,0]],[[5,5],[9,5],[9,9],[5,5]]]})",
+            R"({"slideio":{"type":")" + tag + R"("}})");
+        CHECK(holed.type() == AnnotationType::Region);
+    }
 }
 
 TEST_CASE("only annotations are imported", "[core][GeoJsonImport]")
@@ -577,6 +713,7 @@ TEST_CASE("every feature is accounted for", "[core][GeoJsonImport]")
         feature(point, R"({"objectType":"detection"})"),
         feature(point, R"({"objectType":"detection"})"),
         feature(point, R"({"objectType":"cell"})"),
+        // Invalid: the hole's edge runs along the exterior's.
         feature(R"({"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,0]],[[2,2],[3,2],[3,3],[2,2]]]})"),
         feature("null"),
         feature(R"({"type":"Point","coordinates":[1]})"),

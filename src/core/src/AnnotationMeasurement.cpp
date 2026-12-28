@@ -213,25 +213,6 @@ bool ringCrossesItself(const Ring& p, bool closed)
     return false;
 }
 
-/// True when an edge of one closed ring crosses or runs along an edge of
-/// another. Touching at a point is neither.
-bool ringsCross(const Ring& first, const Ring& second)
-{
-    for (std::size_t i = 0; i < first.size(); ++i) {
-        const PointF a = first[i];
-        const PointF b = first[(i + 1) % first.size()];
-        for (std::size_t j = 0; j < second.size(); ++j) {
-            const PointF c = second[j];
-            const PointF d = second[(j + 1) % second.size()];
-            const SegmentSides sides = segmentSides(a, b, c, d);
-            if (crossProperly(sides) || overlapAlongLine(sides, a, b, c, d)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 double pathLength(const Ring& points, bool closed)
 {
     const std::size_t n = points.size();
@@ -432,6 +413,23 @@ std::string formatArea(double value, MeasurementUnits units)
         return asMicrons + " \xC2\xB5m\xC2\xB2";
     }
     return threeSignificantFigures(value * 1e6) + " mm\xC2\xB2";
+}
+
+bool ringsCross(const Ring& first, const Ring& second)
+{
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        const PointF a = first[i];
+        const PointF b = first[(i + 1) % first.size()];
+        for (std::size_t j = 0; j < second.size(); ++j) {
+            const PointF c = second[j];
+            const PointF d = second[(j + 1) % second.size()];
+            const SegmentSides sides = segmentSides(a, b, c, d);
+            if (crossProperly(sides) || overlapAlongLine(sides, a, b, c, d)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool isSelfIntersecting(const Outline& outline)

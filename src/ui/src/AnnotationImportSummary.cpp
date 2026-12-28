@@ -76,8 +76,6 @@ QString importSummary(const ImportSummaryInput& input)
                "%1 splines imported as polygons through their control points.");
     addSkipped(lines, result.nestedObjects, "%1 nested object \xE2\x80\x94 skipped.",
                "%1 nested objects \xE2\x80\x94 skipped.");
-    addSkipped(lines, result.withHoles, "%1 polygon with holes \xE2\x80\x94 skipped.",
-               "%1 polygons with holes \xE2\x80\x94 skipped.");
     addSkipped(lines, result.unsupportedGeometry, "%1 with an unsupported geometry \xE2\x80\x94 skipped.",
                "%1 with an unsupported geometry \xE2\x80\x94 skipped.");
     addSkipped(lines, result.invalidGeometry, "%1 with invalid coordinates \xE2\x80\x94 skipped.",
