@@ -78,7 +78,9 @@ constexpr double kMaxRegionCoordinate = 1e12;
 [[nodiscard]] PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance);
 
 /// simplifiedRing() of the outer ring and of every hole. A hole that would
-/// collapse keeps its vertices, so none disappears.
+/// collapse keeps its vertices, so none disappears. Returns `rings` itself, all
+/// of it, when the simplified rings would cross each other or no longer be
+/// nested: one of two touching rings can lose the vertex they share.
 [[nodiscard]] RingSet simplifiedRings(const RingSet& rings, double tolerance);
 
 } // namespace slideio::viewer::core
