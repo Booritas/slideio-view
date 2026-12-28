@@ -34,6 +34,27 @@ constexpr int kDefaultSnapshotMaxEdge = 1500;
 constexpr int kMaxSnapshotMaxEdge = 4096;
 constexpr int kDefaultSnapshotWaitMs = 5000;
 constexpr double kDefaultNavigateMargin = 0.05;
+constexpr double kMaxNavigateMargin = 0.45;
+constexpr double kMaxChannelIntensity = 4.0;
+
+/// The kInvalidParams refusal of the parameter `name`.
+[[nodiscard]] jsonrpc::CommandError invalidParam(const QString& name, const QString& message);
+/// "There is no <item>.", as kNotFound with the item as its detail.
+[[nodiscard]] jsonrpc::CommandError itemNotFound(const QString& item);
+
+/// The value as an integer, or nothing when it is not a whole number that fits.
+[[nodiscard]] std::optional<qint64> wholeNumber(const QJsonValue& value);
+
+/// Reads an optional flag into `out`, which is left alone when `params` has no
+/// `key`; an error when it is present and not a bool.
+[[nodiscard]] std::optional<jsonrpc::CommandError> readFlag(const QJsonObject& params, const QString& key,
+                                                            bool& out);
+
+/// Why `path` cannot be the parameter `name`, if it cannot: it is not absolute,
+/// so it would be taken from the viewer's own working folder, or it does not
+/// end in `suffix`, compared without regard to case.
+[[nodiscard]] std::optional<jsonrpc::CommandError> pathRefusal(const QString& name, const QString& path,
+                                                               const QString& suffix = {});
 
 /// "#rrggbb"; components are clamped to [0, 1] and rounded.
 [[nodiscard]] QString hexColor(float r, float g, float b);
@@ -48,8 +69,9 @@ constexpr double kDefaultNavigateMargin = 0.05;
 [[nodiscard]] QJsonObject rectJson(const core::Rect<double>& rect);
 
 /// Finite position, finite positive extent and a finite far edge. The detail is
-/// the component's own name, or "rect" when the value is not an object.
-[[nodiscard]] jsonrpc::Expected<core::Rect<double>> parseRect(const QJsonValue& value);
+/// the component's own name, or `name` when the value is not an object.
+[[nodiscard]] jsonrpc::Expected<core::Rect<double>> parseRect(const QJsonValue& value,
+                                                              const QString& name = QStringLiteral("rect"));
 
 /// What `view.get` reports. `rect` is the visible slide rectangle, unclamped.
 struct ViewState
@@ -119,9 +141,14 @@ applyLayerPatch(std::vector<core::AnnotationLayer> layers, const QJsonObject& pa
 
 [[nodiscard]] QJsonObject resultDetailsJson(const std::string& id, const core::ResultDetails& details);
 
-/// `view` patched; fillOpacity is clamped to [0, 1] and a null `colour` clears the layer's own colour.
-[[nodiscard]] jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLayerView view,
-                                                                               const QJsonObject& params);
+/// `view` patched; fillOpacity is clamped to [0, 1] and a null `colour` clears
+/// the layer's own colour. `classes` are the layer's. A name in `hiddenClasses`
+/// is matched to them in any case and stored in their spelling, because the
+/// overlay compares exactly; the empty name and the names already hidden are
+/// taken as they are, and any other name is kNotFound.
+[[nodiscard]] jsonrpc::Expected<core::ResultsLayerView>
+applyResultsLayerPatch(core::ResultsLayerView view, const std::vector<core::ResultClassInfo>& classes,
+                       const QJsonObject& params);
 
 /// `params` as compact JSON for the log. At any depth, a string of over 200
 /// characters and whatever a key named `png` holds are written as "<n bytes>",

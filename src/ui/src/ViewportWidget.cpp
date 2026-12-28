@@ -1502,10 +1502,10 @@ struct ViewportWidget::Impl
     // The driver the *file* was opened with, recorded by openSlide, which is the
     // only entry point that opens a file for the first time. currentDriverId
     // cannot serve: openScene and openAuxImage overwrite it with whatever their
-    // caller passed, and the scene-thumbnail click site passes nothing, so it
-    // reverts to auto-detect the moment the user switches scene. Auto-detection
+    // caller passed, which is auto-detect when it passed nothing. Auto-detection
     // is unreliable for directory slides (DICOM studies are opened with an
-    // explicit "DCM"), so reopenCurrentScene reads this instead.
+    // explicit "DCM"), so a scene switch and reopenCurrentScene read this
+    // instead, through currentFileDriver().
     //
     // fileDriverId is only meaningful for the file it was captured against,
     // recorded alongside it in fileDriverIdPath. openScene/openAuxImage can
@@ -2536,6 +2536,15 @@ ViewportWidget::ViewportWidget(app::AnnotationModel& model, QWidget* parent)
         }
         if (!m_impl->vertexEditId.empty() && closed(layerOf(m_impl->vertexEditId))) {
             endVertexEditing();
+        }
+        // The preview has written the moved shape into the model already, so the
+        // step is recorded here, as at a focus loss; going on would edit a shape
+        // that is no longer shown or no longer allowed to change.
+        if (m_impl->dragOwner == DragOwner::MoveAnnotation && closed(layerOf(m_impl->movingId))) {
+            pushMoveCommand(m_impl->movingId, m_impl->moveOriginal);
+            m_impl->movingId.clear();
+            m_impl->dragOwner = DragOwner::None;
+            m_impl->dragButton = Qt::NoButton;
         }
         if (m_impl->dragOwner == DragOwner::ResizeBox && closed(layerOf(m_impl->annotations->selectedId()))) {
             recordBoxResize();
@@ -3632,6 +3641,16 @@ const std::string& ViewportWidget::lastColorProfileProblem() const
     return m_impl->colorProfileProblem;
 }
 
+std::string ViewportWidget::currentFileDriver() const
+{
+    // fileDriverId is only trustworthy while it was captured against the
+    // current file. openScene/openAuxImage can retarget currentFilePath to a
+    // different file without updating fileDriverId, so a stale fileDriverId
+    // from a previously-opened file must not be applied to this one;
+    // currentDriverId -- the pre-fileDriverId behaviour -- is the safe fallback.
+    return m_impl->fileDriverIdPath == m_impl->currentFilePath ? m_impl->fileDriverId : m_impl->currentDriverId;
+}
+
 void ViewportWidget::reopenCurrentScene()
 {
     if (!m_impl->slideOpen || m_impl->currentFilePath.empty()) {
@@ -3639,20 +3658,9 @@ void ViewportWidget::reopenCurrentScene()
     }
 
     const std::string filePath = m_impl->currentFilePath;
-    // The file's own driver, not currentDriverId: clicking a scene thumbnail
-    // reopens through openScene with no driver id, which leaves currentDriverId
-    // empty. Reopening a DICOM study on auto-detect after that would change the
-    // driver underneath a user who only asked to change a colour profile.
-    //
-    // fileDriverId is only trustworthy while it was captured against the file
-    // we are about to reopen. openScene/openAuxImage can retarget
-    // currentFilePath to a different file without updating fileDriverId, so a
-    // stale fileDriverId from a previously-opened file must not be applied to
-    // this one; currentDriverId -- the pre-fileDriverId behaviour -- is the
-    // safe fallback.
-    const std::string driverId = (m_impl->fileDriverIdPath == filePath)
-        ? m_impl->fileDriverId
-        : m_impl->currentDriverId;
+    // The file's own driver: reopening a DICOM study on auto-detect would change
+    // the driver underneath a user who only asked to change a colour profile.
+    const std::string driverId = currentFileDriver();
     const std::string auxName = m_impl->currentAuxImageName;
     const int sceneIndex = m_impl->currentSceneIndex;
 

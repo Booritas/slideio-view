@@ -415,6 +415,8 @@ struct MainWindow::Impl
     /// workspace-change dialog is up and swap the model out from under a switch
     /// that already captured the old slide's key.
     bool slideLoadInFlight = false;
+    /// While a worker reads the file of an annotation import.
+    bool importReading = false;
     /// MainWindow::stateRevision(). Bumped where the slide, the view, Z/T, the
     /// channels, the layers or the results attachment change, and deliberately
     /// not by a results refresh or a results layer view: a run in progress
@@ -2276,11 +2278,19 @@ void MainWindow::Impl::buildAnnotationPersistence()
                          // was actually told is the entry worth keeping.
                          spdlog::warn("Annotations refused: {} ({}); file left unchanged",
                                       path.toStdString(), message.toStdString());
-                         QMessageBox::warning(
-                             owner, tr("Annotations could not be opened"),
-                             tr("%1\n\n%2\n\nThe file has not been changed. Annotations are "
-                                "disabled for this slide so it cannot be overwritten.")
-                                 .arg(message, QDir::toNativeSeparators(path)));
+                         // Queued, like the open-failure box: this signal
+                         // comes from inside the open, which could otherwise
+                         // not complete -- nor the automation command waiting
+                         // for it be answered -- until someone dismisses it.
+                         const QString text = tr("%1\n\n%2\n\nThe file has not been changed. Annotations are "
+                                                 "disabled for this slide so it cannot be overwritten.")
+                                                  .arg(message, QDir::toNativeSeparators(path));
+                         QMetaObject::invokeMethod(
+                             owner,
+                             [this, text]() {
+                                 QMessageBox::warning(owner, tr("Annotations could not be opened"), text);
+                             },
+                             Qt::QueuedConnection);
                      });
 
     QObject::connect(annotationPersistence.get(), &app::AnnotationPersistenceService::saveFailed,
@@ -2357,8 +2367,7 @@ void MainWindow::Impl::buildAnnotationPersistence()
             if (files.size() > kListed) {
                 shown.append(tr("... and %n more", nullptr, static_cast<int>(files.size()) - kListed));
             }
-            QMessageBox::information(
-                owner, tr("Earlier annotations found for this file"),
+            const QString text =
                 tr("No annotations are saved for this slide as it is identified now, but the annotation "
                    "folder holds %n file(s) saved for a slide at this same path under a different "
                    "identity:\n\n%1\n\nThis usually means this version reads the file's scenes differently "
@@ -2367,7 +2376,14 @@ void MainWindow::Impl::buildAnnotationPersistence()
                    "loaded, because their coordinates may belong to another scene. Nothing was changed "
                    "or deleted.",
                    nullptr, static_cast<int>(files.size()))
-                    .arg(shown.join(QLatin1Char('\n'))));
+                    .arg(shown.join(QLatin1Char('\n')));
+            // Queued for the reason given at loadFailed: the open is still running.
+            QMetaObject::invokeMethod(
+                owner,
+                [this, text]() {
+                    QMessageBox::information(owner, tr("Earlier annotations found for this file"), text);
+                },
+                Qt::QueuedConnection);
         });
 
     QObject::connect(annotationPersistence.get(),
@@ -2465,11 +2481,16 @@ void MainWindow::Impl::buildAutomation()
     automation = std::make_unique<app::AutomationServer>();
     // A command changing state under a modal dialog would act beneath a
     // question the user is still answering.
-    automation->setBusyCheck([]() -> std::optional<QString> {
-        if (QApplication::activeModalWidget() == nullptr) {
-            return std::nullopt;
+    automation->setBusyCheck([this]() -> std::optional<QString> {
+        if (QApplication::activeModalWidget() != nullptr) {
+            return QStringLiteral("a dialog is open");
         }
-        return QStringLiteral("a dialog is open");
+        // Its dialog shows only after a moment. Until then a command could
+        // switch the scene the shapes being read are meant for.
+        if (importReading) {
+            return QStringLiteral("an import is reading");
+        }
+        return std::nullopt;
     });
     automation->setBusyExempt({QStringLiteral("viewer.describe"), QStringLiteral("viewer.state")});
     QObject::connect(automation.get(), &app::AutomationServer::commandReceived, owner,
@@ -2477,6 +2498,11 @@ void MainWindow::Impl::buildAutomation()
                          spdlog::info("Automation: {} {}", elideMethodForLog(method).toStdString(),
                                       elideParamsForLog(params).toStdString());
                      });
+    QObject::connect(automation.get(), &app::AutomationServer::clientRefused, owner, [](const QString& reason) {
+        // The reason can hold a name from the other computer, so it is written
+        // as a method name is: on one short line.
+        spdlog::warn("Automation: connection refused: {}", elideMethodForLog(reason).toStdString());
+    });
     QObject::connect(automation.get(), &app::AutomationServer::clientCountChanged, owner, [this](int count) {
         spdlog::info("Automation: {} client(s) connected", count);
         statusBarManager->setAutomationClientCount(count);
@@ -2702,8 +2728,14 @@ bool MainWindow::Impl::openPreferences()
 
         const core::AnnotationKey key{viewportWidget->currentSlideId(),
                                       viewportWidget->currentSceneIndex()};
+        const std::vector<core::AnnotationLayer> layersBefore = annotations->layers();
         const app::WorkspaceSwitchResult switched =
             workspaceSwitch->run(resolved.toStdString(), key, provenance);
+        if (annotations->layers() != layersBefore) {
+            // The other folder's layers came with its annotations, in a reset
+            // that does not emit layersChanged.
+            bumpRevision();
+        }
 
         if (switched.flush == core::SaveStatus::Saved
             || switched.flush == core::SaveStatus::NothingToDo) {
@@ -3192,7 +3224,9 @@ void MainWindow::Impl::importAnnotations()
                              : core::geoJsonToAnnotations(text, importedAt, &cancel);
         return outcome;
     });
+    importReading = true;
     waitWithCancel(owner, reading, tr("Reading %1...").arg(QFileInfo(chosen).fileName()), title, cancel);
+    importReading = false;
     const ReadOutcome outcome = reading.get();
     if (!outcome.fileError.isEmpty()) {
         reportFailure(outcome.fileError);
@@ -4213,7 +4247,9 @@ bool MainWindow::setScene(int index)
         return false;
     }
 
-    m_impl->viewportWidget->openScene(filePath, index);
+    // With the file's own driver: auto-detection could pick another one for this
+    // scene, or none at all for a DICOM folder.
+    m_impl->viewportWidget->openScene(filePath, index, m_impl->viewportWidget->currentFileDriver());
     // Here and not in the panel's lambda: slideOpened moves the highlight only
     // for a new file, so a scripted switch would leave it on the old scene.
     m_impl->sceneThumbnailPanel->setActiveScene(index, false);

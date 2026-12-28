@@ -139,6 +139,7 @@ TEST_CASE("parseRect refuses a rectangle with no finite positive extent", "[Auto
     CHECK(errorOf(parseRect(rectJson({0, 1e308, 1, 1e308}))).code == jsonrpc::kInvalidParams);
 
     CHECK(detailOf(errorOf(parseRect(QJsonValue()))) == "rect");
+    CHECK(detailOf(errorOf(parseRect(QJsonValue(5), "region"))) == "region");
     CHECK(errorOf(parseRect(QJsonValue(QJsonValue::Undefined))).code == jsonrpc::kInvalidParams);
     CHECK(errorOf(parseRect(array("[0,0,1,1]"))).code == jsonrpc::kInvalidParams);
 }
@@ -537,7 +538,7 @@ TEST_CASE("resultsLayerJson and applyResultsLayerPatch", "[AutomationJson]")
     info.stageState = "stale";
 
     const auto view = valueOf(applyResultsLayerPatch(
-        {}, object(R"({"layer":0,"visible":false,"fill":true,"fillOpacity":3,"colourByClass":false,
+        {}, info.classes, object(R"({"layer":0,"visible":false,"fill":true,"fillOpacity":3,"colourByClass":false,
             "hiddenClasses":["Stroma"],"colour":"#102030"})")));
     CHECK_FALSE(view.visible);
     CHECK(view.fill);
@@ -554,14 +555,14 @@ TEST_CASE("resultsLayerJson and applyResultsLayerPatch", "[AutomationJson]")
                 "hiddenClasses":["Stroma"],"colour":"#102030"}})"));
 
     // Null clears the layer's own colour, and the view then reports the default one.
-    const auto cleared = valueOf(applyResultsLayerPatch(view, object(R"({"colour":null})")));
+    const auto cleared = valueOf(applyResultsLayerPatch(view, info.classes, object(R"({"colour":null})")));
     CHECK_FALSE(cleared.colour.has_value());
     CHECK(cleared.fill);
     const QJsonObject json = resultsLayerJson(info, 1, cleared, false, classColours, {0, 0, 255});
     CHECK(json["view"]["colour"] == "#0000ff");
 
     // A patch that names nothing changes nothing.
-    const auto same = valueOf(applyResultsLayerPatch(view, {}));
+    const auto same = valueOf(applyResultsLayerPatch(view, info.classes, {}));
     CHECK(same.colour.has_value());
     CHECK(same.hiddenClasses == view.hiddenClasses);
 }
@@ -588,10 +589,59 @@ TEST_CASE("applyResultsLayerPatch refuses each malformed field by name", "[Autom
     };
     for (const auto& [json, field] : cases) {
         INFO(json);
-        const auto error = errorOf(applyResultsLayerPatch({}, object(json)));
+        const auto error = errorOf(applyResultsLayerPatch({}, {{"Tumor", 1}}, object(json)));
         CHECK(error.code == jsonrpc::kInvalidParams);
         CHECK(detailOf(error) == field);
     }
+}
+
+TEST_CASE("applyResultsLayerPatch hides classes by the layer's own spelling", "[AutomationJson]")
+{
+    const std::vector<core::ResultClassInfo> classes = {{"Tumor", 7}, {"stroma", 3}, {"Stroma", 1}};
+    core::ResultsLayerView view;
+    view.hiddenClasses = {"dropped by a later run"};
+    const auto hide = [&](const QJsonArray& names) {
+        return applyResultsLayerPatch(view, classes, QJsonObject{{"hiddenClasses", names}});
+    };
+    using Names = std::vector<std::string>;
+
+    CHECK(valueOf(hide({"TUMOR"})).hiddenClasses == Names{"Tumor"});
+    // Classes that differ in case only: the exact spelling is the one meant.
+    CHECK(valueOf(hide({"Stroma"})).hiddenClasses == Names{"Stroma"});
+    CHECK(valueOf(hide({"tumor", "Tumor"})).hiddenClasses == Names{"Tumor"});
+    // What results.describe reports can be sent back as it is.
+    CHECK(valueOf(hide({"", "dropped by a later run"})).hiddenClasses == Names{"", "dropped by a later run"});
+    CHECK(valueOf(hide({})).hiddenClasses.empty());
+
+    const auto error = errorOf(hide({"Tumor", "necrosis"}));
+    CHECK(error.code == jsonrpc::kNotFound);
+    CHECK(detailOf(error) == "hiddenClasses");
+    CHECK(error.message.contains("necrosis"));
+}
+
+TEST_CASE("pathRefusal wants an absolute path with the right ending", "[AutomationJson]")
+{
+#ifdef Q_OS_WIN
+    const QString folder = "D:/work";
+    CHECK_FALSE(pathRefusal("savePath", R"(\\server\share\a.png)", ".png").has_value());
+    CHECK(pathRefusal("savePath", "D:a.png", ".png").has_value()); // relative to the drive's own folder
+    CHECK(pathRefusal("savePath", "/work/a.png", ".png").has_value()); // relative to the current drive
+#else
+    const QString folder = "/work";
+#endif
+    CHECK_FALSE(pathRefusal("savePath", folder + "/a.png", ".png").has_value());
+    CHECK_FALSE(pathRefusal("savePath", folder + "/A.PNG", ".png").has_value());
+    CHECK_FALSE(pathRefusal("workspace", folder + "/run.ws").has_value());
+
+    for (const QString& bad : {QString("a.png"), QString("./a.png"), QString("../a.png"), folder + "/a.txt",
+                               folder + "/slide.svs", folder}) {
+        INFO(bad.toStdString());
+        const auto error = pathRefusal("savePath", bad, ".png");
+        REQUIRE(error.has_value());
+        CHECK(error->code == jsonrpc::kInvalidParams);
+        CHECK(detailOf(*error) == "savePath");
+    }
+    CHECK(pathRefusal("workspace", "run.ws").has_value());
 }
 
 TEST_CASE("resultDetailsJson writes the selected object", "[AutomationJson]")

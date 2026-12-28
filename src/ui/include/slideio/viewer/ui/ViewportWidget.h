@@ -96,6 +96,10 @@ public:
     void closeSlide();
     bool isSlideOpen() const;
     const std::string& currentFilePath() const;
+    /// The driver the current file was opened with, empty for auto-detect. Pass
+    /// it to openScene() to show another scene of the same file: auto-detection
+    /// is unreliable for a directory slide.
+    [[nodiscard]] std::string currentFileDriver() const;
 
     // The open slide's content-derived identity (core::computeSlideId), cached
     // from the background open worker that already computed it -- callers must

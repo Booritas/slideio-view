@@ -18,8 +18,6 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,6 +26,7 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
+#include <QSaveFile>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -85,6 +84,23 @@ QJsonObject paramSchema(const char* type, const QString& description,
     return schema;
 }
 
+/// `schema` with the smallest value the viewer accepts. Only for what it
+/// refuses below that: a client library enforces the schema before it sends, so
+/// a bound on a clamped parameter would refuse what the viewer takes.
+QJsonObject atLeast(QJsonObject schema, double minimum)
+{
+    schema.insert(QStringLiteral("minimum"), minimum);
+    return schema;
+}
+
+/// The same for both ends.
+QJsonObject between(QJsonObject schema, double minimum, double maximum)
+{
+    schema = atLeast(std::move(schema), minimum);
+    schema.insert(QStringLiteral("maximum"), maximum);
+    return schema;
+}
+
 /// The schema of a command's params: these properties and no others.
 QJsonObject paramsSchema(const QJsonObject& properties, const QStringList& required = {})
 {
@@ -116,13 +132,10 @@ QJsonObject rectParamSchema(const QString& description)
 
 QJsonObject expectedRevisionSchema()
 {
-    return paramSchema("integer", QStringLiteral("The revision this request is based on. When the viewer's state has "
-                                                 "changed since, nothing is done and StaleContext is returned."));
-}
-
-jsonrpc::CommandError invalidParam(const QString& name, const QString& message)
-{
-    return {jsonrpc::kInvalidParams, message, {{QStringLiteral("detail"), name}}};
+    return atLeast(paramSchema("integer",
+                               QStringLiteral("The revision this request is based on. When the viewer's state has "
+                                              "changed since, nothing is done and StaleContext is returned.")),
+                   0);
 }
 
 /// `params[key]` as a whole number of at least `minimum`; nothing when absent.
@@ -132,13 +145,11 @@ jsonrpc::Expected<std::optional<qint64>> readInteger(const QJsonObject& params, 
     if (value.isUndefined()) {
         return std::optional<qint64>();
     }
-    // toInteger() answers its default for anything but a whole number, so two
-    // defaults tell a default apart from the same number stored.
-    const qint64 number = value.toInteger(0);
-    if (!value.isDouble() || number != value.toInteger(1) || number < minimum) {
+    const std::optional<qint64> number = wholeNumber(value);
+    if (!number || *number < minimum) {
         return invalidParam(key, QStringLiteral("%1 must be a whole number, %2 or above.").arg(key).arg(minimum));
     }
-    return std::optional<qint64>(number);
+    return number;
 }
 
 int clampedToInt(qint64 value)
@@ -172,21 +183,6 @@ jsonrpc::Expected<QString> requireText(const QJsonObject& params, const QString&
         return invalidParam(key, QStringLiteral("%1 is required.").arg(key));
     }
     return *value;
-}
-
-/// `params[key]`, false when absent.
-jsonrpc::Expected<bool> readFlag(const QJsonObject& params, const QString& key)
-{
-    const QJsonValue value = params.value(key);
-    if (!value.isUndefined() && !value.isBool()) {
-        return invalidParam(key, QStringLiteral("%1 must be true or false.").arg(key));
-    }
-    return value.toBool(false);
-}
-
-jsonrpc::CommandError itemNotFound(const QString& item)
-{
-    return {jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), {{QStringLiteral("detail"), item}}};
 }
 
 /// Why a command that works on the shown scene cannot run now, if it cannot.
@@ -283,12 +279,20 @@ QJsonObject describeJson(const app::AutomationServer& server)
     };
 }
 
+/// {annotationId}, or null when nothing is selected.
+QJsonValue selectionJson(const app::AnnotationModel& model)
+{
+    if (model.selectedId().empty()) {
+        return QJsonValue::Null;
+    }
+    return QJsonObject{{QStringLiteral("annotationId"), QString::fromStdString(model.selectedId())}};
+}
+
 QJsonObject stateJson(MainWindow& window)
 {
     // The service outlives a slide close, so that a reopen can keep it; until
     // then nothing is shown and the Results tab reads detached.
     const bool attached = window.viewport().isSlideOpen() && window.resultsService().attached();
-    const std::string& selected = window.annotationModel().selectedId();
     return {
         {QStringLiteral("revision"), static_cast<qint64>(window.stateRevision())},
         {QStringLiteral("slide"), openSlideJson(window)},
@@ -299,10 +303,7 @@ QJsonObject stateJson(MainWindow& window)
                      {QStringLiteral("workspace"),
                       attached ? QJsonValue(QString::fromStdString(window.resultsWorkspacePath()))
                                : QJsonValue(QJsonValue::Null)}}},
-        {QStringLiteral("selection"),
-         selected.empty()
-             ? QJsonValue(QJsonValue::Null)
-             : QJsonValue(QJsonObject{{QStringLiteral("annotationId"), QString::fromStdString(selected)}})},
+        {QStringLiteral("selection"), selectionJson(window.annotationModel())},
         {QStringLiteral("modalDialog"), QApplication::activeModalWidget() != nullptr},
     };
 }
@@ -319,13 +320,13 @@ QJsonObject currentSlideJson(MainWindow& window)
                      window.calibration(), colorManaged);
 }
 
-bool hasScene(const core::SlideInfo& info, int index)
+bool hasScene(const core::SlideInfo& info, qint64 index)
 {
     return std::any_of(info.scenes.begin(), info.scenes.end(),
                        [index](const core::SceneInfo& scene) { return scene.index == index; });
 }
 
-jsonrpc::CommandError sceneNotFound(int index)
+jsonrpc::CommandError sceneNotFound(qint64 index)
 {
     return itemNotFound(QStringLiteral("scene %1").arg(index));
 }
@@ -348,7 +349,7 @@ public:
                                      {{QStringLiteral("reason"), QStringLiteral("an open is in progress")}}};
     }
 
-    void openFile(const std::string& path, const std::string& driverId, int scene, app::Responder respond)
+    void openFile(const std::string& path, const std::string& driverId, qint64 scene, app::Responder respond)
     {
         begin(path, scene, std::move(respond));
         m_window.openSlide(path, driverId);
@@ -357,14 +358,15 @@ public:
         listen();
     }
 
-    void openScene(int scene, app::Responder respond)
+    /// `scene` must be one of the open slide's.
+    void openScene(qint64 scene, app::Responder respond)
     {
         begin(m_window.viewport().currentFilePath(), scene, std::move(respond));
         startScene();
     }
 
 private:
-    void begin(const std::string& path, int scene, app::Responder respond)
+    void begin(const std::string& path, qint64 scene, app::Responder respond)
     {
         m_path = path;
         m_scene = scene;
@@ -373,7 +375,8 @@ private:
 
     void startScene()
     {
-        if (!m_window.setScene(m_scene)) {
+        // It fits an int: it is a scene the slide has.
+        if (!m_window.setScene(static_cast<int>(m_scene))) {
             fail({jsonrpc::kFailed, QStringLiteral("Scene %1 could not be opened").arg(m_scene), {}});
             return;
         }
@@ -441,12 +444,12 @@ private:
 
     void failSuperseded()
     {
-        fail({jsonrpc::kSuperseded, QStringLiteral("another open replaced this one"), {}});
+        fail({jsonrpc::kSuperseded, QStringLiteral("another open or a close replaced this one"), {}});
     }
 
     MainWindow& m_window;
     std::string m_path;
-    int m_scene = 0;
+    qint64 m_scene = 0; ///< as the client gave it, which may be no scene at all
     std::optional<app::Responder> m_respond; ///< set exactly while an open is pending
 };
 
@@ -489,7 +492,7 @@ jsonrpc::Expected<SnapshotParams> parseSnapshot(const QJsonObject& params)
     SnapshotParams out;
     const QJsonValue region = params.value(QStringLiteral("region"));
     if (!region.isUndefined()) {
-        const auto parsed = parseRect(region);
+        const auto parsed = parseRect(region, QStringLiteral("region"));
         if (const auto* error = std::get_if<jsonrpc::CommandError>(&parsed)) {
             return *error;
         }
@@ -508,17 +511,20 @@ jsonrpc::Expected<SnapshotParams> parseSnapshot(const QJsonObject& params)
     }
     out.waitMs = clampedToInt(std::get<0>(waitMs).value_or(out.waitMs));
 
-    const QJsonValue overlays = params.value(QStringLiteral("overlays"));
-    if (!overlays.isUndefined() && !overlays.isBool()) {
-        return invalidParam(QStringLiteral("overlays"), QStringLiteral("overlays must be true or false."));
+    if (const auto error = readFlag(params, QStringLiteral("overlays"), out.overlays)) {
+        return *error;
     }
-    out.overlays = overlays.toBool(true);
 
     const auto savePath = readText(params, QStringLiteral("savePath"));
     if (const auto* error = std::get_if<jsonrpc::CommandError>(&savePath)) {
         return *error;
     }
-    out.savePath = std::get<0>(savePath).value_or(QString());
+    if (const std::optional<QString>& path = std::get<0>(savePath)) {
+        if (const auto refusal = pathRefusal(QStringLiteral("savePath"), *path, QStringLiteral(".png"))) {
+            return *refusal;
+        }
+        out.savePath = *path;
+    }
 
     const auto revision = readInteger(params, QStringLiteral("expectedRevision"), 0);
     if (const auto* error = std::get_if<jsonrpc::CommandError>(&revision)) {
@@ -556,15 +562,15 @@ QByteArray encodeSnapshot(QImage image, int maxEdge, QSize& size)
     return png;
 }
 
-/// The system's reason when the file could not be written whole.
+/// The system's reason when the file could not be written whole; a file already
+/// there is then left as it was.
 std::optional<QString> writeFile(const QString& path, const QByteArray& bytes)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
         return file.errorString();
     }
-    // Flushed explicitly, because ~QFile cannot report a failure.
-    if (file.write(bytes) != bytes.size() || !file.flush()) {
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
         return file.errorString();
     }
     return std::nullopt;
@@ -601,7 +607,7 @@ void answerSnapshot(MainWindow& window, const SnapshotParams& request, const QIm
     if (request.savePath.isEmpty()) {
         result.insert(QStringLiteral("png"), QString::fromLatin1(png.toBase64()));
     } else {
-        const QString path = QFileInfo(request.savePath).absoluteFilePath();
+        const QString path = QDir::cleanPath(request.savePath);
         if (const std::optional<QString> problem = writeFile(path, png)) {
             respond.error(jsonrpc::kFailed, QStringLiteral("Could not write %1: %2").arg(path, *problem));
             return;
@@ -663,12 +669,12 @@ jsonrpc::Expected<QJsonObject> listAnnotations(MainWindow& window, const QJsonOb
     if (const auto* error = std::get_if<jsonrpc::CommandError>(&layer)) {
         return *error;
     }
-    const auto selectedOnly = readFlag(params, QStringLiteral("selected"));
-    if (const auto* error = std::get_if<jsonrpc::CommandError>(&selectedOnly)) {
+    bool selectedOnly = false;
+    if (const auto error = readFlag(params, QStringLiteral("selected"), selectedOnly)) {
         return *error;
     }
-    const auto geojson = readFlag(params, QStringLiteral("geojson"));
-    if (const auto* error = std::get_if<jsonrpc::CommandError>(&geojson)) {
+    bool geojson = false;
+    if (const auto error = readFlag(params, QStringLiteral("geojson"), geojson)) {
         return *error;
     }
 
@@ -689,7 +695,7 @@ jsonrpc::Expected<QJsonObject> listAnnotations(MainWindow& window, const QJsonOb
     QJsonArray rows;
     for (const core::Annotation& annotation : model.annotations()) {
         const bool selected = annotation.id() == model.selectedId();
-        if ((std::get<bool>(selectedOnly) && !selected)
+        if ((selectedOnly && !selected)
             || (layerId.has_value() && core::effectiveLayerId(annotation, layers) != *layerId)) {
             continue;
         }
@@ -697,7 +703,7 @@ jsonrpc::Expected<QJsonObject> listAnnotations(MainWindow& window, const QJsonOb
         listed.push_back(annotation);
     }
     QJsonObject result{{QStringLiteral("annotations"), rows}};
-    if (!std::get<bool>(geojson)) {
+    if (!geojson) {
         return result;
     }
 
@@ -793,13 +799,11 @@ QJsonObject resultsJson(MainWindow& window)
     };
 }
 
-/// Attaches a workspace as File > Open Processing Results... does; the error
-/// carries the text its box would have shown.
+/// Attaches a workspace, an absolute path, as File > Open Processing Results...
+/// does; the error carries the text its box would have shown.
 std::optional<jsonrpc::CommandError> openResults(MainWindow& window, const QString& workspace, bool attachAnyway)
 {
-    // Absolute, because the path is remembered with the slide and a relative
-    // one would name another folder when the viewer is next started elsewhere.
-    const QString dir = QDir::cleanPath(QFileInfo(workspace).absoluteFilePath());
+    const QString dir = QDir::cleanPath(workspace);
     const MainWindow::ResultsAttachResult result = window.attachResultsWorkspace(dir.toStdString(), attachAnyway);
     using Outcome = MainWindow::ResultsAttachOutcome;
     switch (result.outcome) {
@@ -835,15 +839,14 @@ jsonrpc::Expected<int> findResultsLayer(const std::vector<core::ResultLayerInfo>
         }
         return static_cast<int>(found - layers.begin());
     }
-    // Two defaults, as in readInteger().
-    const qint64 index = value.toInteger(0);
-    if (!value.isDouble() || index != value.toInteger(1)) {
+    const std::optional<qint64> index = wholeNumber(value);
+    if (!index) {
         return invalidParam(QStringLiteral("layer"), QStringLiteral("layer must be a results layer's index or name."));
     }
-    if (index < 0 || index >= static_cast<qint64>(layers.size())) {
-        return itemNotFound(QStringLiteral("results layer %1").arg(index));
+    if (*index < 0 || *index >= static_cast<qint64>(layers.size())) {
+        return itemNotFound(QStringLiteral("results layer %1").arg(*index));
     }
-    return static_cast<int>(index);
+    return static_cast<int>(*index);
 }
 
 /// Whether any layer's legend lists the class. By the folded name, which is
@@ -908,12 +911,13 @@ QJsonObject resultsResultSchema()
 /// `results.set_layer`'s params.
 QJsonObject resultsLayerPatchSchema()
 {
-    QJsonObject layer = typeSchema({"integer", "string"});
+    QJsonObject layer = atLeast(typeSchema({"integer", "string"}), 0); // bounds a number only
     layer.insert(QStringLiteral("description"),
                  QStringLiteral("The layer's index or name, as listed by results.describe."));
     QJsonObject hiddenClasses =
-        paramSchema("array", QStringLiteral("Names of the classes not drawn, replacing the current ones; an empty name "
-                                            "stands for objects without a class. Unchanged when omitted."));
+        paramSchema("array", QStringLiteral("Names of the classes not drawn, in any case, replacing the current ones; "
+                                            "an empty name stands for objects without a class. Unchanged when "
+                                            "omitted."));
     hiddenClasses.insert(QStringLiteral("items"), typeSchema({"string"}));
     QJsonObject colour = typeSchema({"string", "null"});
     colour.insert(QStringLiteral("description"),
@@ -953,10 +957,13 @@ QJsonObject channelPatchesSchema()
         QStringLiteral("items"),
         paramsSchema(
             {{QStringLiteral("index"),
-              paramSchema("integer", QStringLiteral("The channel's index, as listed by slide.describe."))},
+              atLeast(paramSchema("integer", QStringLiteral("The channel's index, as listed by slide.describe.")),
+                      0)},
              {QStringLiteral("visible"), paramSchema("boolean", QStringLiteral("Whether the channel is drawn."))},
              {QStringLiteral("color"), paramSchema("string", QStringLiteral("Display colour as #rrggbb."))},
-             {QStringLiteral("intensity"), paramSchema("number", QStringLiteral("Brightness factor, from 0 to 4."))},
+             {QStringLiteral("intensity"),
+              between(paramSchema("number", QStringLiteral("Brightness factor, from 0 to 4.")), 0,
+                      kMaxChannelIntensity)},
              {QStringLiteral("displayRange"), range}},
             {QStringLiteral("index")}));
     return schema;
@@ -1004,7 +1011,8 @@ static void registerSlideCommands(app::AutomationServer& server, MainWindow& win
              {{QStringLiteral("path"),
                paramSchema("string", QStringLiteral("Absolute path of the slide file, or of a DICOM folder."))},
               {QStringLiteral("scene"),
-               paramSchema("integer", QStringLiteral("Index of the scene to show, as listed in scenes."), 0)},
+               atLeast(paramSchema("integer", QStringLiteral("Index of the scene to show, as listed in scenes."), 0),
+                       0)},
               {QStringLiteral("driver"),
                paramSchema("string", QStringLiteral("SlideIO driver to open the file with, such as SVS or CZI. "
                                                     "Chosen from the path when omitted."))}},
@@ -1038,7 +1046,7 @@ static void registerSlideCommands(app::AutomationServer& server, MainWindow& win
             const std::optional<QString>& driverId = std::get<0>(driver);
             pending->openFile(file->toStdString(),
                               (driverId.has_value() ? *driverId : driverIdForPath(*file)).toStdString(),
-                              clampedToInt(std::get<0>(scene).value_or(0)), std::move(respond));
+                              std::get<0>(scene).value_or(0), std::move(respond));
         });
 
     server.registerCommand(
@@ -1068,12 +1076,13 @@ static void registerSlideCommands(app::AutomationServer& server, MainWindow& win
          QStringLiteral("Switches to another scene of the open slide and waits until it is shown; returns "
                         "slide.describe."),
          paramsSchema({{QStringLiteral("index"),
-                        paramSchema("integer", QStringLiteral("The scene's index, as listed in scenes."))}},
+                        atLeast(paramSchema("integer", QStringLiteral("The scene's index, as listed in scenes.")),
+                                0)}},
                       {QStringLiteral("index")}),
          slideResultSchema()},
         [&window, pending](const QJsonObject& params, app::Responder respond) {
             const auto parsed =
-                readInteger(params, QStringLiteral("index"), std::numeric_limits<int>::min());
+                readInteger(params, QStringLiteral("index"), std::numeric_limits<qint64>::min());
             const auto* index = std::get_if<std::optional<qint64>>(&parsed);
             if (index == nullptr || !index->has_value()) {
                 respond.error(invalidParam(QStringLiteral("index"), QStringLiteral("index must be a whole number.")));
@@ -1089,7 +1098,7 @@ static void registerSlideCommands(app::AutomationServer& server, MainWindow& win
                 respond.error(*refusal);
                 return;
             }
-            const int scene = clampedToInt(**index);
+            const qint64 scene = **index;
             const ViewportWidget& viewport = window.viewport();
             if (!hasScene(viewport.slideInfo(), scene)) {
                 respond.error(sceneNotFound(scene));
@@ -1135,13 +1144,15 @@ static void registerViewCommands(app::AutomationServer& server, MainWindow& wind
                paramSchema("number", QStringLiteral("Screen pixels per slide pixel, above 0, clamped to the viewer's "
                                                     "zoom limits. The current scale when omitted."))},
               {QStringLiteral("z"),
-               paramSchema("integer", QStringLiteral("Z slice, from 0. The current one when omitted."))},
+               atLeast(paramSchema("integer", QStringLiteral("Z slice, from 0. The current one when omitted.")), 0)},
               {QStringLiteral("t"),
-               paramSchema("integer", QStringLiteral("Time frame, from 0. The current one when omitted."))},
+               atLeast(paramSchema("integer", QStringLiteral("Time frame, from 0. The current one when omitted.")),
+                       0)},
               {QStringLiteral("margin"),
-               paramSchema("number",
-                           QStringLiteral("Share of the view left free on each side of rect, from 0 to 0.45."),
-                           kDefaultNavigateMargin)},
+               between(paramSchema("number",
+                                   QStringLiteral("Share of the view left free on each side of rect, from 0 to 0.45."),
+                                   kDefaultNavigateMargin),
+                       0, kMaxNavigateMargin)},
               {QStringLiteral("expectedRevision"), expectedRevisionSchema()}}),
          viewResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
@@ -1170,9 +1181,11 @@ static void registerViewCommands(app::AutomationServer& server, MainWindow& wind
                 showSlideRect(viewport, *request.rect, request.margin);
             } else if (request.centerX.has_value() || request.scale.has_value()) {
                 const core::Viewport& view = viewport.controller()->viewport();
-                viewport.setView(clampedCentre(request.centerX.value_or(view.centerX()), info.width),
-                                 clampedCentre(request.centerY.value_or(view.centerY()), info.height),
-                                 request.scale.value_or(view.scale()));
+                // Only a centre the client sent is limited: a change of scale
+                // alone must not pan a view the user has moved off the slide.
+                const double x = request.centerX ? clampedCentre(*request.centerX, info.width) : view.centerX();
+                const double y = request.centerY ? clampedCentre(*request.centerY, info.height) : view.centerY();
+                viewport.setView(x, y, request.scale.value_or(view.scale()));
             }
             respond.result(currentViewJson(window));
         });
@@ -1200,20 +1213,23 @@ static void registerViewCommands(app::AutomationServer& server, MainWindow& wind
                                               "picture shows the whole view around it; rect in the result says what it "
                                               "spans."))},
               {QStringLiteral("maxEdge"),
-               paramSchema("integer",
-                           QStringLiteral("Longest edge of the picture in pixels, from 1; values above %1 count as %1. "
-                                          "The picture is never enlarged.")
-                               .arg(kMaxSnapshotMaxEdge),
-                           kDefaultSnapshotMaxEdge)},
+               atLeast(paramSchema("integer",
+                                   QStringLiteral("Longest edge of the picture in pixels, from 1; values above %1 "
+                                                  "count as %1. The picture is never enlarged.")
+                                       .arg(kMaxSnapshotMaxEdge),
+                                   kDefaultSnapshotMaxEdge),
+                       1)},
               {QStringLiteral("waitMs"),
-               paramSchema("integer", QStringLiteral("Longest time to wait for the view to finish, in milliseconds."),
-                           kDefaultSnapshotWaitMs)},
+               atLeast(paramSchema("integer",
+                                   QStringLiteral("Longest time to wait for the view to finish, in milliseconds."),
+                                   kDefaultSnapshotWaitMs),
+                       0)},
               {QStringLiteral("overlays"),
                paramSchema("boolean", QStringLiteral("Whether annotations and processing results are in the picture."),
                            true)},
               {QStringLiteral("savePath"),
-               paramSchema("string", QStringLiteral("Absolute path of a PNG file to write, replacing an existing one, "
-                                                    "instead of returning the picture."))},
+               paramSchema("string", QStringLiteral("Absolute path, ending in .png, of a file to write, replacing an "
+                                                    "existing one, instead of returning the picture."))},
               {QStringLiteral("expectedRevision"), expectedRevisionSchema()}}),
          objectSchema({{QStringLiteral("png"), typeSchema({"string", "null"})},
                        {QStringLiteral("width"), typeSchema({"integer"})},
@@ -1402,9 +1418,9 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
     server.registerCommand(
         {QStringLiteral("annotations.select"),
          QStringLiteral("Selects an annotation, or clears the selection, without moving the view; an annotation on a "
-                        "hidden layer is refused; returns the selected id."),
+                        "hidden layer is refused; returns the selection as viewer.state has it."),
          paramsSchema({{QStringLiteral("id"), selectId}}, {QStringLiteral("id")}),
-         objectSchema({{QStringLiteral("selection"), typeSchema({"string", "null"})}})},
+         objectSchema({{QStringLiteral("selection"), typeSchema({"object", "null"})}})},
         [&window](const QJsonObject& params, app::Responder respond) {
             if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
@@ -1413,7 +1429,7 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
             app::AnnotationModel& model = window.annotationModel();
             if (params.value(QStringLiteral("id")).isNull()) {
                 model.clearSelection();
-                respond.result(QJsonObject{{QStringLiteral("selection"), QJsonValue::Null}});
+                respond.result(QJsonObject{{QStringLiteral("selection"), selectionJson(model)}});
                 return;
             }
             const auto id = requireText(params, QStringLiteral("id"));
@@ -1426,7 +1442,7 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
                 respond.error(*refused);
                 return;
             }
-            respond.result(QJsonObject{{QStringLiteral("selection"), annotationId}});
+            respond.result(QJsonObject{{QStringLiteral("selection"), selectionJson(model)}});
         });
 
     server.registerCommand(
@@ -1484,13 +1500,18 @@ static void registerResultsCommands(app::AutomationServer& server, MainWindow& w
                 respond.error(*error);
                 return;
             }
-            const auto attachAnyway = readFlag(params, QStringLiteral("attachAnyway"));
-            if (const auto* error = std::get_if<jsonrpc::CommandError>(&attachAnyway)) {
+            // The path is remembered with the slide, and a relative one would
+            // name another folder when the viewer is next started elsewhere.
+            if (const auto relative = pathRefusal(QStringLiteral("workspace"), std::get<QString>(workspace))) {
+                respond.error(*relative);
+                return;
+            }
+            bool attachAnyway = false;
+            if (const auto error = readFlag(params, QStringLiteral("attachAnyway"), attachAnyway)) {
                 respond.error(*error);
                 return;
             }
-            if (const auto failure =
-                    openResults(window, std::get<QString>(workspace), std::get<bool>(attachAnyway))) {
+            if (const auto failure = openResults(window, std::get<QString>(workspace), attachAnyway)) {
                 respond.error(*failure);
                 return;
             }
@@ -1532,7 +1553,8 @@ static void registerResultsCommands(app::AutomationServer& server, MainWindow& w
         {QStringLiteral("results.describe"),
          QStringLiteral("Describes the attached processing results: the workspace, whether it is watched for changes, "
                         "every layer with its object count, classes and display settings, and the selected object. "
-                        "Counts are for the whole layer and for finished stages."),
+                        "Counts are for the whole layer and for finished stages. Refused when nothing is attached; "
+                        "results.attached in viewer.state says whether anything is."),
          noParamsSchema(), resultsResultSchema()},
         [&window](const QJsonObject&, app::Responder respond) {
             if (const auto refusal = resultsRefusal(window)) {
@@ -1559,7 +1581,8 @@ static void registerResultsCommands(app::AutomationServer& server, MainWindow& w
                 return;
             }
             const int index = std::get<int>(layer);
-            const auto patched = applyResultsLayerPatch(service.layerView(index), params);
+            const auto patched = applyResultsLayerPatch(
+                service.layerView(index), service.layers()[static_cast<std::size_t>(index)].classes, params);
             if (const auto* error = std::get_if<jsonrpc::CommandError>(&patched)) {
                 respond.error(*error);
                 return;
