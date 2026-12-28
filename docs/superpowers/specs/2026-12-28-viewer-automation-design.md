@@ -739,8 +739,8 @@ Unreleased: Added.
 
 Against the installed viewer, `JP2K-33003-1.svs`, a multi-scene file, a
 fluorescence file with Z slices, and the tissue workspace under
-`D:/Projects/slideio/processing-results`. The `live` tests cover AU1-AU10;
-AU11-AU16 need a hand.
+`D:/Projects/slideio/processing-results`. The `live` tests cover AU1-AU9;
+AU10-AU17 need a hand.
 
 - AU1 Start the viewer, then `list_instances()` shows it; `viewer.describe`
   lists every command in §5.3 with a description and schema.
@@ -779,7 +779,7 @@ AU11-AU16 need a hand.
   each).
 - AU12 Preferences: untick *Allow local automation clients*: the connected
   client is dropped, a new `connect()` fails; tick it: it connects again.
-- AU13 Open File > Preferences and leave it up: `view.get` is `Busy`,
+- AU13 Open Tools > Preferences and leave it up: `view.get` is `Busy`,
   `viewer.state` reports `modalDialog:true`.
 - AU14 `slide.open` of a file that is not a slide: `Failed` with the box's
   text, and the box is on screen.
@@ -792,6 +792,56 @@ AU11-AU16 need a hand.
   tissue in it, see the overlay, ask for the counts. The viewer tools come
   from the MCP; the processing comes from the shell until the combined
   server exists (§14, decision 1).
+
+- AU17 Start `slide.open` of a slide that opens slowly from the client, then
+  open another slide by hand before it finishes: the client raises
+  `Superseded`, and the window shows the slide opened by hand.
+
+### §11 results — 2026-12-28
+
+Run on Windows against the installed build, the night of 2026-12-28 to 29. The
+desktop was in use, so except for AU17 the window was driven by UI Automation and
+by messages posted to its own windows, not by the real mouse and keyboard.
+
+- AU1-AU9: pass. `pytest -m live`, 13 of 13. AU5 was `complete:true` on the
+  fitted view and `Timeout` on an unloaded region of the PIT slide.
+- AU10: not run. No live test covers it and this run did not include it.
+- AU11: pass. Files `32600.json` and `36096.json`. `connect()` raised
+  `AmbiguousViewer: several viewers are running, pass instance=<pid>: 32600,
+  36096`. With a different slide opened through each pid, `viewer.state` and the
+  window title of each viewer named its own.
+- AU12: pass. After the untick and OK the client's next call raised
+  `ConnectionError: the viewer closed the connection`, the instance file was
+  gone and `connect(instance=pid)` raised `NoViewer`. After the tick and OK the
+  file was back and a new client connected.
+- AU13: pass. `view.get` was `Busy` with `reason` "a dialog is open", and
+  `viewer.state` reported `modalDialog: true`. After Escape both recovered.
+- AU14: pass. `Failed: Failed to open slide: ... Cannot find driver for file
+  .../not-a-slide.txt. Try to define driver manually.` The "Error" box was on
+  screen with the same text, and Escape closed it.
+- AU15: pass. After `taskkill /F` the file `36096.json` stayed and
+  `list_instances()` left it out. The next viewer to start removed it and was the
+  only one listed.
+- AU16: for the owner. The MCP configuration is in `python/README.md`:
+  `{"mcpServers": {"slideio-viewer": {"command": "slideio-viewer-mcp"}}}`.
+- AU17: pass, with File > Recent Files and another slow slide. The client raised
+  `Superseded: another open or a close replaced this one`, and `viewer.state` and
+  the title named `CMU-1-Small-Region.svs`. The PIT slide opens in under a second,
+  so a 6 GB ND2 file not read before was used. File > Open was not usable: the
+  viewer reported a modal dialog, but Windows did not draw the native file dialog
+  within 90 s, also with the viewer in the foreground or started from Explorer.
+  The cause is not known; File > Open needs a check by hand.
+
+Three changes of the review's fix wave had only been read until now:
+
+- Hiding or locking a layer with `layers.set` during a move drag: pass. The shape
+  stayed where it was while the button was still held and moving, and each
+  interrupted drag was one undo step. A drag that was not interrupted followed
+  the pointer to its release.
+- Switching the workspace to a folder with other layers: pass. The revision went
+  from 5 to 6. An OK that changed nothing left it at 5.
+- `slide.set_scene` while an import is reading: not run. The import starts from
+  the native file dialog, which did not appear.
 
 ## 12. Left to the builder
 
