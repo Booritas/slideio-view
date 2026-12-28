@@ -4340,6 +4340,16 @@ core::Calibration MainWindow::calibration() const
     return m_impl->currentCalibration;
 }
 
+void MainWindow::refreshCalibrationIfChanged()
+{
+    m_impl->refreshCalibration(Impl::CalibrationRefresh::IfChanged);
+}
+
+bool MainWindow::annotationsLoaded() const
+{
+    return m_impl->annotationPersistence->annotationsLoaded();
+}
+
 std::string MainWindow::resultsWorkspacePath() const
 {
     return m_impl->resultsWorkspacePath;

@@ -200,6 +200,24 @@ std::optional<jsonrpc::CommandError> sceneRefusal(MainWindow& window)
     return std::nullopt;
 }
 
+/// Why a command that works on the scene's annotations or layers cannot run now,
+/// if it cannot. After a failed load the model is empty without the scene being
+/// empty, and an answer from it would be a false "no annotations"; the exports
+/// refuse the same state.
+std::optional<jsonrpc::CommandError> annotationsRefusal(MainWindow& window)
+{
+    if (auto refusal = sceneRefusal(window)) {
+        return refusal;
+    }
+    if (!window.annotationsLoaded()) {
+        return jsonrpc::CommandError{
+            jsonrpc::kRefused,
+            QStringLiteral("This scene's annotations were not loaded; the viewer's status bar says why."),
+            {{QStringLiteral("detail"), QStringLiteral("annotationsNotLoaded")}}};
+    }
+    return std::nullopt;
+}
+
 /// The refusal of a request made against a state that has changed since.
 std::optional<jsonrpc::CommandError> staleRefusal(const MainWindow& window, std::optional<quint64> expectedRevision)
 {
@@ -292,6 +310,8 @@ QJsonObject currentSlideJson(MainWindow& window)
 {
     const ViewportWidget& viewport = window.viewport();
     const ViewportController* controller = viewport.controller();
+    // Another window may have changed this scene's calibration since it opened.
+    window.refreshCalibrationIfChanged();
     const bool colorManaged = controller != nullptr && controller->colorMode() == core::ColorMode::Managed;
     return slideJson(viewport.slideInfo(), viewport.currentSceneIndex(), viewport.currentSlideId(),
                      window.calibration(), colorManaged);
@@ -620,6 +640,8 @@ QJsonObject layersJson(MainWindow& window)
 core::GeoJsonExportContext geoJsonContextFor(MainWindow& window)
 {
     const ViewportWidget& viewport = window.viewport();
+    // Another window may have changed it since the scene opened.
+    window.refreshCalibrationIfChanged();
     const core::Calibration calibration = window.calibration();
     core::GeoJsonExportContext context;
     context.slidePath = viewport.currentFilePath();
@@ -1106,7 +1128,7 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
                         "each and which one is active."),
          noParamsSchema(), layersResultSchema()},
         [&window](const QJsonObject&, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
@@ -1116,7 +1138,7 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
     server.registerCommand(
         {QStringLiteral("layers.set"),
          QStringLiteral("Shows, hides, locks, unlocks or fades one annotation layer; the change is saved with the "
-                        "scene's annotations; returns layers.list."),
+                        "scene's annotations unless they are open read-only; returns layers.list."),
          paramsSchema(
              {{QStringLiteral("id"),
                paramSchema("string", QStringLiteral("The layer's id, as listed by layers.list."))},
@@ -1132,7 +1154,7 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
              {QStringLiteral("id")}),
          layersResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
@@ -1143,7 +1165,9 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
                 return;
             }
             const std::vector<core::AnnotationLayer>& layers = std::get<0>(patched);
-            if (!model.setLayers(layers)) {
+            // setLayers() marks the scene dirty even when nothing differs, and
+            // autosave would then rewrite the file.
+            if (layers != model.layers() && !model.setLayers(layers)) {
                 std::string problem;
                 (void)core::isValidLayerList(layers, problem);
                 respond.error(jsonrpc::kRefused, QString::fromStdString(problem));
@@ -1160,7 +1184,7 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
                       {QStringLiteral("id")}),
          layersResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
@@ -1200,7 +1224,7 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
          objectSchema({{QStringLiteral("annotations"), typeSchema({"array"})},
                        {QStringLiteral("featureCollection"), typeSchema({"object"})}})},
         [&window](const QJsonObject& params, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
@@ -1222,7 +1246,7 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
          paramsSchema({{QStringLiteral("id"), selectId}}, {QStringLiteral("id")}),
          objectSchema({{QStringLiteral("selection"), typeSchema({"string", "null"})}})},
         [&window](const QJsonObject& params, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
@@ -1254,7 +1278,7 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
                       {QStringLiteral("id")}),
          viewResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
-            if (const auto refusal = sceneRefusal(window)) {
+            if (const auto refusal = annotationsRefusal(window)) {
                 respond.error(*refusal);
                 return;
             }
