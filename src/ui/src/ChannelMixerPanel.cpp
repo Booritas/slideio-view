@@ -612,6 +612,18 @@ void ChannelMixerPanel::setChannels(const std::vector<core::ChannelInfo>& channe
     m_impl->rebuildRows();
 }
 
+void ChannelMixerPanel::applyChannelSettings(const std::vector<core::ChannelInfo>& channels)
+{
+    if (channels.size() != m_impl->channels.size()) {
+        return;
+    }
+    // originalChannels and preToggleVisibility stay: these are edits of the
+    // open slide's channels, not a new slide's.
+    m_impl->channels = channels;
+    m_impl->rebuildRows();
+    emit channelSettingsChanged(m_impl->channels);
+}
+
 void ChannelMixerPanel::clearChannels()
 {
     m_impl->channels.clear();

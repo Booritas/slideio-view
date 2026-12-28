@@ -1,14 +1,27 @@
 #pragma once
 
+#include "slideio/viewer/core/Calibration.h"
+#include "slideio/viewer/core/ResultsAttachment.h"
+#include "slideio/viewer/core/Types.h"
+
 #include <QMainWindow>
 #include <QString>
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
+
+namespace slideio::viewer::app
+{
+class AnnotationModel;
+class ResultsOverlayService;
+} // namespace slideio::viewer::app
 
 namespace slideio::viewer::ui
 {
+
+class ViewportWidget;
 
 class MainWindow : public QMainWindow
 {
@@ -22,6 +35,57 @@ public:
     MainWindow& operator=(const MainWindow&) = delete;
 
     void openSlide(const std::string& path, const std::string& driverId = "");
+
+    // ---- Scripting surface ----
+    //
+    // What the automation commands call. Each method is a user gesture, and the
+    // menus and panels run these same bodies, so a command cannot do what a
+    // click would not. None shows a dialog. UI thread only.
+
+    /// File > Close.
+    void closeSlide();
+    /// A click on a thumbnail in the Scenes panel. False, and nothing happens,
+    /// when no file is open, the index names no scene, or that scene is shown.
+    /// True means the open has started: it is asynchronous.
+    bool setScene(int index);
+    /// Dragging the Z and T sliders. False when no slide is open or either
+    /// index is out of range; neither is applied then.
+    bool setZT(int z, int t);
+    /// Editing the rows of the Channels panel.
+    void applyChannelSettings(const std::vector<core::ChannelInfo>& channels);
+
+    enum class ResultsAttachOutcome { Attached, RefusedScene, SlideMoved, NotFound, Failed };
+    struct ResultsAttachResult
+    {
+        ResultsAttachOutcome outcome = ResultsAttachOutcome::Failed;
+        QString message;   ///< What the menu path's box says; empty when attached.
+    };
+    /// File > Open Processing Results... once the folder is chosen.
+    /// `attachAnyway` is the answer to the box a SlideMoved outcome asks for.
+    ResultsAttachResult attachResultsWorkspace(const std::string& dir, bool attachAnyway);
+    /// File > Close Processing Results: detaches and forgets the attachment.
+    void closeResults();
+    /// Reload on the Results tab. The text of the box when it failed.
+    std::optional<QString> reloadResults();
+    /// A change to one layer's row on the Results tab.
+    void setResultsLayerView(int layer, const core::ResultsLayerView& view);
+    /// Choosing a class colour on the Results tab.
+    void setResultsClassColour(const std::string& className, core::Color colour);
+
+    /// The open scene's calibration, as every surface shows it. Meaningful only
+    /// while a slide is open, like resultsWorkspacePath().
+    core::Calibration calibration() const;
+    /// The attached results workspace, or empty.
+    std::string resultsWorkspacePath() const;
+    ViewportWidget& viewport();
+    app::AnnotationModel& annotationModel();
+    app::ResultsOverlayService& resultsService();
+    /// True while an open is under way (the loading overlay is up).
+    bool slideLoadInFlight() const;
+    /// Changes whenever the slide, view, Z/T, channels, layers or results
+    /// attachment do, so a client can tell that what it read is stale. Results
+    /// refreshes and results layer views do not count.
+    quint64 stateRevision() const;
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
