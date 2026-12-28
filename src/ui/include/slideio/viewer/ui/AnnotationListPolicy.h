@@ -64,6 +64,13 @@ using AnnotationTypeNames = std::function<std::string(core::AnnotationType)>;
     AnnotationSortKey sort, const AnnotationTypeNames& typeName,
     const std::vector<core::AnnotationLayer>& layers = {});
 
+/// The one row for `annotation`, which sits at `creationIndex` in the model,
+/// unfiltered: what annotationRows() puts in the list for it, so refreshing a
+/// row in place and rebuilding the list cannot word it differently.
+[[nodiscard]] AnnotationRow annotationRow(const core::Annotation& annotation, std::size_t creationIndex,
+                                          const AnnotationTypeNames& typeName,
+                                          const std::vector<core::AnnotationLayer>& layers = {});
+
 /// How many of the annotations categoryTally counts sit on a hidden layer --
 /// for the strip's "Includes n on hidden layers". The tally itself counts them:
 /// a clinical count never follows visibility.

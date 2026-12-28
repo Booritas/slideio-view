@@ -267,6 +267,16 @@ public:
     /// unrecorded. Gating it would make the Delete key a silent no-op.
     void deleteAnnotation(const std::string& id);
 
+    /// Whether fillHoles(id) would change anything now: `id` is a region on an
+    /// unlocked layer of an open, editable slide. Enables Edit > Fill Holes.
+    [[nodiscard]] bool canFillHoles(const std::string& id) const;
+
+    /// Replaces the region `id` with the polygon of its outer ring, as one undo
+    /// step -- for the Edit menu and the annotation list alike. A read-only
+    /// slide and a locked layer are refused with a message; anything that is
+    /// not a region is left alone, and so is a region being dragged or brushed.
+    void fillHoles(const std::string& id);
+
 signals:
     void viewportChanged();
     void cursorMoved(double slideX, double slideY);

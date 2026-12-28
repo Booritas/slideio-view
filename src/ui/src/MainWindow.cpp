@@ -395,6 +395,7 @@ struct MainWindow::Impl
     std::unique_ptr<app::UndoRedoStack> undoStack;
     QAction* undoAction = nullptr;
     QAction* redoAction = nullptr;
+    QAction* fillHolesAction = nullptr;
 
     // At most one save-failure dialog per run of bad luck. A failed save stays
     // dirty and is retried on the autosave debounce, so without this latch an
@@ -412,6 +413,9 @@ struct MainWindow::Impl
 
     void buildAnnotationPersistence();
     void updateUndoActions();
+    /// Edit > Fill Holes is enabled exactly while the selected annotation is a
+    /// region that may be edited.
+    void updateFillHolesAction();
     bool openPreferences();
     /// This instance's built-level cache settings: read from QSettings once at
     /// startup and changed only by this instance's Preferences OK (which also
@@ -1009,6 +1013,13 @@ struct MainWindow::Impl
                                  [this, id, target]() { moveAnnotationToLayer(id, target); });
             }
         });
+
+        fillHolesAction = new QAction(tr("Fill &Holes"), owner);
+        fillHolesAction->setShortcut(QKeySequence("Ctrl+Shift+H"));
+        fillHolesAction->setEnabled(false);
+        editMenu->addAction(fillHolesAction);
+        QObject::connect(fillHolesAction, &QAction::triggered, owner,
+                         [this]() { viewportWidget->fillHoles(annotations->selectedId()); });
 
         QMenu* viewMenu = owner->menuBar()->addMenu("&View");
         // Qt does not render QAction tooltips inside a menu unless asked. The
@@ -2066,6 +2077,11 @@ void MainWindow::Impl::updateUndoActions()
                             : tr("&Redo"));
 }
 
+void MainWindow::Impl::updateFillHolesAction()
+{
+    fillHolesAction->setEnabled(viewportWidget->canFillHoles(annotations->selectedId()));
+}
+
 void MainWindow::Impl::buildAnnotationPersistence()
 {
     annotationRepository = std::make_unique<infra::JsonAnnotationRepository>(
@@ -2675,6 +2691,7 @@ void MainWindow::Impl::applyAnnotationAvailability(bool available, const QString
     wandToolAction->setEnabled(available);
     // Import creates annotations, so it follows the tools, not the exports.
     importAnnotationsAction->setEnabled(available);
+    updateFillHolesAction();
     // Same gate for the properties editor's fields. A read-only slide still
     // shows its annotations and still lets them be selected; what it refuses is
     // changing them, and a field that cannot be used should not look as though
@@ -3735,6 +3752,19 @@ MainWindow::MainWindow(QWidget* parent)
     }
     connect(m_impl->annotations.get(), &app::AnnotationModel::activeLayerChanged, this, showActiveLayer);
 
+    // Whatever can change which annotation is selected, what shape it is, or
+    // whether its layer is locked. Read-only is applyAnnotationAvailability's.
+    const auto updateFillHoles = [this]() { m_impl->updateFillHolesAction(); };
+    for (auto signal : {&app::AnnotationModel::selectionChanged, &app::AnnotationModel::annotationChanged,
+                        &app::AnnotationModel::annotationGeometryChanged,
+                        &app::AnnotationModel::annotationEditCompleted}) {
+        connect(m_impl->annotations.get(), signal, this, updateFillHoles);
+    }
+    for (auto signal : {&app::AnnotationModel::annotationsBulkChanged, &app::AnnotationModel::modelReset,
+                        &app::AnnotationModel::layersChanged}) {
+        connect(m_impl->annotations.get(), signal, this, updateFillHoles);
+    }
+
     // Merge moves annotations, so unlike every other layer control it is an
     // undo step: one, however many it moves. The emptied source stays for
     // the user to delete -- deleting it here would let an undo put the
@@ -3932,6 +3962,8 @@ MainWindow::MainWindow(QWidget* parent)
             [this](const std::string& id, const std::string& layerId) {
                 m_impl->moveAnnotationToLayer(id, layerId);
             });
+    connect(m_impl->annotationListPanel, &AnnotationListPanel::fillHolesRequested, this,
+            [this](const std::string& id) { m_impl->viewportWidget->fillHoles(id); });
     connect(m_impl->annotationListPanel, &AnnotationListPanel::deleteRequested, this,
             [this](const std::string& id) {
                 // Mirrors ViewportWidget's annotationsEditable(): a slide whose file could not be

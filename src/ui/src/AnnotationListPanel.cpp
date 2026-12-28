@@ -30,6 +30,21 @@ constexpr int kSyntheticRole = Qt::UserRole + 1;
 // The tally is a separate view from the tree, so its role numbers are its own: this
 // one is the same number as kIdRole, which means "the annotation id" on the tree only.
 constexpr int kConfiguredRole = Qt::UserRole;
+
+std::string rowTypeName(core::AnnotationType type)
+{
+    return shapeTypeName(type).toStdString();
+}
+
+/// The two columns a change of shape can alter.
+void setShapeColumns(QTreeWidgetItem& item, const AnnotationRow& row)
+{
+    item.setText(0, QString::fromStdString(row.label));
+    // The lock is said in words where the type is: nothing about this row
+    // can change, and a greyed row would read as unavailable, not protected.
+    item.setText(1, row.locked ? AnnotationListPanel::tr("%1 (locked)").arg(QString::fromStdString(row.type))
+                               : QString::fromStdString(row.type));
+}
 }
 
 struct AnnotationListPanel::Impl
@@ -112,9 +127,9 @@ AnnotationListPanel::AnnotationListPanel(QWidget* parent)
     m_impl->tree->setHeaderLabels({tr("Label"), tr("Type"), tr("Classification")});
     m_impl->tree->setRootIsDecorated(false);
     m_impl->tree->setSelectionMode(QAbstractItemView::SingleSelection);
-    // Right-click a row: Move to Layer (FR-ANN-20's layer assignment). The
-    // menu offers every layer but the one the annotation is on; MainWindow
-    // checks locks and records the move as one undo step.
+    // Right-click a row: Move to Layer (FR-ANN-20's layer assignment) and Fill
+    // Holes. Move to Layer offers every layer but the one the annotation is on;
+    // MainWindow checks locks and records the move as one undo step.
     m_impl->tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_impl->tree, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
         const QTreeWidgetItem* item = m_impl->tree->itemAt(at);
@@ -139,6 +154,11 @@ AnnotationListPanel::AnnotationListPanel(QWidget* parent)
             const std::string target = it->id;
             connect(action, &QAction::triggered, this, [this, id, target]() { emit moveToLayerRequested(id, target); });
         }
+        // Disabled rather than absent for every other shape, so the user learns
+        // that it exists.
+        QAction* fillAction = menu.addAction(tr("Fill Holes"));
+        fillAction->setEnabled(annotation->type() == core::AnnotationType::Region);
+        connect(fillAction, &QAction::triggered, this, [this, id]() { emit fillHolesRequested(id); });
         menu.exec(m_impl->tree->viewport()->mapToGlobal(at));
     });
     m_impl->tree->header()->setStretchLastSection(true);
@@ -249,6 +269,10 @@ void AnnotationListPanel::setAnnotationModel(app::AnnotationModel* model)
         });
         connect(m_impl->model, &app::AnnotationModel::annotationRemoved, this, rebuildAll);
         connect(m_impl->model, &app::AnnotationModel::annotationChanged, this, rebuildAll);
+        // Once per reshaping gesture, not once per mouse move: a stroke that
+        // opened or closed a hole changed what the row calls the shape.
+        connect(m_impl->model, &app::AnnotationModel::annotationEditCompleted, this,
+                [this](const std::string& id) { refreshRow(id); });
         connect(m_impl->model, &app::AnnotationModel::cleared, this, rebuildAll);
         connect(m_impl->model, &app::AnnotationModel::modelReset, this, rebuildAll);
         // A bulk retag is not a reset (MainWindow would clear the undo stack), so it has its
@@ -353,6 +377,7 @@ void AnnotationListPanel::rebuildRows()
     // A move-drag no longer reaches here at all: setGeometry emits
     // annotationGeometryChanged, which this panel deliberately does not
     // connect, because nothing a row displays can change when a shape moves.
+    // A brush stroke can change the type; refreshRow() handles that at its end.
     if (!isVisible()) {
         return;
     }
@@ -368,19 +393,14 @@ void AnnotationListPanel::rebuildRows()
     }
 
     const auto sortKey = static_cast<AnnotationSortKey>(m_impl->sort->currentData().toInt());
-    const auto typeName = [](core::AnnotationType type) { return shapeTypeName(type).toStdString(); };
 
     const std::vector<core::Annotation>& annotations = m_impl->model->annotations();
     const auto rows = annotationRows(annotations, m_impl->filter->text().toStdString(), sortKey,
-                                     typeName, m_impl->model->layers());
+                                     rowTypeName, m_impl->model->layers());
 
     for (const AnnotationRow& row : rows) {
         auto* item = new QTreeWidgetItem(m_impl->tree);
-        item->setText(0, QString::fromStdString(row.label));
-        // The lock is said in words where the type is: nothing about this row
-        // can change, and a greyed row would read as unavailable, not protected.
-        item->setText(1, row.locked ? tr("%1 (locked)").arg(QString::fromStdString(row.type))
-                                    : QString::fromStdString(row.type));
+        setShapeColumns(*item, row);
         item->setText(2, QString::fromStdString(row.classification));
         item->setData(0, kIdRole, QString::fromStdString(row.id));
     }
@@ -392,6 +412,27 @@ void AnnotationListPanel::rebuildRows()
 
     applySelection(m_impl->model->selectedId());
     m_impl->tree->verticalScrollBar()->setValue(scrollValue);
+}
+
+void AnnotationListPanel::refreshRow(const std::string& id)
+{
+    // Hidden: showEvent() rebuilds every row.
+    if (!isVisible() || m_impl->model == nullptr) {
+        return;
+    }
+    const std::size_t index = m_impl->model->indexOf(id);
+    if (index == app::AnnotationModel::kNotFound) {
+        return;
+    }
+    const QString target = QString::fromStdString(id);
+    for (int i = 0; i < m_impl->tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* item = m_impl->tree->topLevelItem(i);
+        if (item->data(0, kIdRole).toString() == target) {
+            setShapeColumns(*item, annotationRow(m_impl->model->annotations()[index], index, rowTypeName,
+                                                 m_impl->model->layers()));
+            return;
+        }
+    }
 }
 
 void AnnotationListPanel::rebuildTally()

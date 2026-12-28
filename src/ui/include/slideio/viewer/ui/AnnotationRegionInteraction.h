@@ -74,14 +74,18 @@ struct StrokeTargetDecision
 /// key event can still be the one from before it.
 [[nodiscard]] Qt::KeyboardModifiers modifiersAfterKey(Qt::KeyboardModifiers reported, int key, bool pressed);
 
-/// Only the selected closed polygon is ever edited, and only by a press inside
-/// it (or on its outline -- `pressInsideSelected` includes the hit tolerance) or
-/// with Shift. Starting inside an unselected shape makes a new one, so the brush
-/// never edits whatever happens to lie under a stroke's first pixel.
+/// Only the selected closed polygon or region is ever edited, and only by a
+/// press inside it or with Shift. `pressInsideSelected` is core::hitTestOuter's
+/// answer: inside the OUTER ring, or on it within the hit tolerance. A press in
+/// a hole therefore counts as inside, so brushing a hole closed edits the region
+/// instead of starting a new shape on top of it. Starting inside an unselected
+/// shape makes a new one, so the brush never edits whatever happens to lie under
+/// a stroke's first pixel.
 ///
-/// A self-intersecting polygon is refused up front: the region arithmetic
+/// A shape that crosses itself is refused up front: the region arithmetic
 /// resolves a bow-tie into separate pieces, so every stroke on it that does not
-/// bridge them would be refused at the end as a split.
+/// bridge them would be refused at the end as a split. So is a region whose
+/// rings cross or are not nested; rings that only touch are accepted.
 ///
 /// `selected` may be null. `selectedLayerRefusal` is empty when the selected
 /// shape's layer accepts edits.

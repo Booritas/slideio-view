@@ -55,6 +55,22 @@ struct IndexedRow
 
 } // namespace
 
+AnnotationRow annotationRow(const core::Annotation& annotation, std::size_t creationIndex,
+                            const AnnotationTypeNames& typeName, const std::vector<core::AnnotationLayer>& layers)
+{
+    const core::AnnotationProperties& properties = annotation.properties();
+    const core::AnnotationLayer* layer =
+        layers.empty() ? nullptr : core::findLayer(layers, core::effectiveLayerId(annotation, layers));
+
+    AnnotationRow row;
+    row.id = annotation.id();
+    row.type = typeName(annotation.type());
+    row.label = properties.label.empty() ? row.type + " " + std::to_string(creationIndex + 1) : properties.label;
+    row.classification = properties.classification;
+    row.locked = layer != nullptr && layer->locked;
+    return row;
+}
+
 std::vector<AnnotationRow> annotationRows(const std::vector<core::Annotation>& annotations,
                                           const std::string& filterText, AnnotationSortKey sort,
                                           const AnnotationTypeNames& typeName,
@@ -67,32 +83,18 @@ std::vector<AnnotationRow> annotationRows(const std::vector<core::Annotation>& a
 
     for (std::size_t i = 0; i < annotations.size(); ++i) {
         const core::Annotation& annotation = annotations[i];
-        const core::AnnotationProperties& properties = annotation.properties();
         const core::AnnotationLayer* layer =
             layers.empty() ? nullptr : core::findLayer(layers, core::effectiveLayerId(annotation, layers));
         if (layer != nullptr && !layer->visible) {
             continue;
         }
 
-        const std::string type = typeName(annotation.type());
-
-        // Compute display label first: it's the fallback for filtering if there's
-        // no stored label.
-        const std::string displayLabel = properties.label.empty() ? type + " " + std::to_string(i + 1)
-                                                                  : properties.label;
+        AnnotationRow row = annotationRow(annotation, i, typeName, layers);
 
         // Filter against display label and classification, not notes or type.
-        if (!needle.empty() && !containsFold(displayLabel, needle)
-            && !containsFold(properties.classification, needle)) {
+        if (!needle.empty() && !containsFold(row.label, needle) && !containsFold(row.classification, needle)) {
             continue;
         }
-
-        AnnotationRow row;
-        row.id = annotation.id();
-        row.label = displayLabel;
-        row.type = type;
-        row.classification = properties.classification;
-        row.locked = layer != nullptr && layer->locked;
 
         indexed.push_back(IndexedRow{std::move(row), i, annotation.metadata().modifiedAt});
     }
