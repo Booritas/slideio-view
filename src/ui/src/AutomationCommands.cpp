@@ -3,6 +3,8 @@
 #include "slideio/viewer/app/AnnotationModel.h"
 #include "slideio/viewer/app/AutomationServer.h"
 #include "slideio/viewer/app/ResultsOverlayService.h"
+#include "slideio/viewer/core/AnnotationGeoJson.h"
+#include "slideio/viewer/core/AnnotationLayer.h"
 #include "slideio/viewer/ui/AutomationJson.h"
 #include "slideio/viewer/ui/BuildInfo.h"
 #include "slideio/viewer/ui/DriverFilters.h"
@@ -18,6 +20,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMetaObject>
@@ -28,6 +31,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <chrono>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -35,6 +39,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace slideio::viewer::ui
 {
@@ -151,6 +156,35 @@ jsonrpc::Expected<std::optional<QString>> readText(const QJsonObject& params, co
         return invalidParam(key, QStringLiteral("%1 must be a non-empty string.").arg(key));
     }
     return std::optional<QString>(value.toString());
+}
+
+/// A string that must be given and not be empty.
+jsonrpc::Expected<QString> requireText(const QJsonObject& params, const QString& key)
+{
+    const auto text = readText(params, key);
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&text)) {
+        return *error;
+    }
+    const std::optional<QString>& value = std::get<0>(text);
+    if (!value.has_value()) {
+        return invalidParam(key, QStringLiteral("%1 is required.").arg(key));
+    }
+    return *value;
+}
+
+/// `params[key]`, false when absent.
+jsonrpc::Expected<bool> readFlag(const QJsonObject& params, const QString& key)
+{
+    const QJsonValue value = params.value(key);
+    if (!value.isUndefined() && !value.isBool()) {
+        return invalidParam(key, QStringLiteral("%1 must be true or false.").arg(key));
+    }
+    return value.toBool(false);
+}
+
+jsonrpc::CommandError itemNotFound(const QString& item)
+{
+    return {jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), {{QStringLiteral("detail"), item}}};
 }
 
 /// Why a command that works on the shown scene cannot run now, if it cannot.
@@ -271,8 +305,7 @@ bool hasScene(const core::SlideInfo& info, int index)
 
 jsonrpc::CommandError sceneNotFound(int index)
 {
-    const QString item = QStringLiteral("scene %1").arg(index);
-    return {jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), {{QStringLiteral("detail"), item}}};
+    return itemNotFound(QStringLiteral("scene %1").arg(index));
 }
 
 /// The one open a command may be waiting for. Opens are asynchronous, so the
@@ -564,6 +597,123 @@ void answerSnapshot(MainWindow& window, const SnapshotParams& request, const QIm
     respond.result(result);
 }
 
+/// The `layers.list` result, bottom layer first.
+QJsonObject layersJson(MainWindow& window)
+{
+    const app::AnnotationModel& model = window.annotationModel();
+    const std::vector<core::AnnotationLayer>& layers = model.layers();
+    QJsonArray list;
+    for (const core::AnnotationLayer& layer : layers) {
+        // By the effective layer: an annotation saved before layers existed
+        // names none, and belongs to the bottom one.
+        const auto count = std::count_if(model.annotations().begin(), model.annotations().end(),
+                                         [&layers, &layer](const core::Annotation& annotation) {
+                                             return core::effectiveLayerId(annotation, layers) == layer.id;
+                                         });
+        list.append(layerJson(layer, static_cast<int>(count), layer.id == model.activeLayerId()));
+    }
+    return {{QStringLiteral("layers"), list}};
+}
+
+/// Field for field what File > Export Annotations as GeoJSON... writes, so that
+/// a client and a colleague's file describe the scene in the same way.
+core::GeoJsonExportContext geoJsonContextFor(MainWindow& window)
+{
+    const ViewportWidget& viewport = window.viewport();
+    const core::Calibration calibration = window.calibration();
+    core::GeoJsonExportContext context;
+    context.slidePath = viewport.currentFilePath();
+    context.slideId = viewport.currentSlideId();
+    context.sceneIndex = viewport.currentSceneIndex();
+    context.pixelSizeMicronsX = calibration.micronsPerPixel.x;
+    context.pixelSizeMicronsY = calibration.micronsPerPixel.y;
+    context.calibrationSource = calibration.source;
+    context.layers = window.annotationModel().layers();
+    return context;
+}
+
+/// The `annotations.list` result.
+jsonrpc::Expected<QJsonObject> listAnnotations(MainWindow& window, const QJsonObject& params)
+{
+    const auto layer = readText(params, QStringLiteral("layer"));
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&layer)) {
+        return *error;
+    }
+    const auto selectedOnly = readFlag(params, QStringLiteral("selected"));
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&selectedOnly)) {
+        return *error;
+    }
+    const auto geojson = readFlag(params, QStringLiteral("geojson"));
+    if (const auto* error = std::get_if<jsonrpc::CommandError>(&geojson)) {
+        return *error;
+    }
+
+    const app::AnnotationModel& model = window.annotationModel();
+    const std::vector<core::AnnotationLayer>& layers = model.layers();
+    std::optional<std::string> layerId;
+    if (const std::optional<QString>& wanted = std::get<0>(layer)) {
+        layerId = wanted->toStdString();
+        if (core::findLayer(layers, *layerId) == nullptr) {
+            return itemNotFound(QStringLiteral("layer %1").arg(*wanted));
+        }
+    }
+
+    // Annotations on hidden layers are listed too, as the counts and the
+    // exports have them: a list that shrank when someone closed an eye would
+    // be read as fewer findings.
+    std::vector<core::Annotation> listed;
+    QJsonArray rows;
+    for (const core::Annotation& annotation : model.annotations()) {
+        const bool selected = annotation.id() == model.selectedId();
+        if ((std::get<bool>(selectedOnly) && !selected)
+            || (layerId.has_value() && core::effectiveLayerId(annotation, layers) != *layerId)) {
+            continue;
+        }
+        rows.append(annotationJson(annotation, layers, selected));
+        listed.push_back(annotation);
+    }
+    QJsonObject result{{QStringLiteral("annotations"), rows}};
+    if (!std::get<bool>(geojson)) {
+        return result;
+    }
+
+    const core::GeoJsonExportResult exported =
+        core::annotationsToGeoJson(listed, geoJsonContextFor(window), std::chrono::system_clock::now());
+    if (!exported.error.empty()) {
+        return jsonrpc::CommandError{jsonrpc::kFailed, QString::fromStdString(exported.error), {}};
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(QByteArray::fromStdString(exported.text));
+    if (!document.isObject()) {
+        return jsonrpc::CommandError{jsonrpc::kFailed, QStringLiteral("The GeoJSON could not be read back"), {}};
+    }
+    result.insert(QStringLiteral("featureCollection"), document.object());
+    return result;
+}
+
+/// Why the annotation `id` cannot be selected, if it cannot.
+std::optional<jsonrpc::CommandError> selectAnnotation(app::AnnotationModel& model, const QString& id)
+{
+    const std::string wanted = id.toStdString();
+    // The slide and the list offer nothing on a hidden layer, and the model
+    // drops a selection whose layer is hidden: Delete would otherwise act on a
+    // shape the user cannot see. setSelected() does not check that itself.
+    if (const core::Annotation* annotation = model.find(wanted)) {
+        const core::AnnotationLayer* layer =
+            core::findLayer(model.layers(), core::effectiveLayerId(*annotation, model.layers()));
+        if (layer != nullptr && !layer->visible) {
+            return jsonrpc::CommandError{
+                jsonrpc::kRefused,
+                QStringLiteral("The annotation is on the hidden layer %1").arg(QString::fromStdString(layer->name)),
+                {{QStringLiteral("detail"), QStringLiteral("layer %1").arg(QString::fromStdString(layer->id))}}};
+        }
+    }
+    model.setSelected(wanted);
+    if (model.selectedId() != wanted) {
+        return itemNotFound(QStringLiteral("annotation %1").arg(id));
+    }
+    return std::nullopt;
+}
+
 QJsonObject slideResultSchema()
 {
     return objectSchema({{QStringLiteral("path"), typeSchema({"string"})},
@@ -596,6 +746,38 @@ QJsonObject viewResultSchema()
                          {QStringLiteral("z"), typeSchema({"integer"})},
                          {QStringLiteral("t"), typeSchema({"integer"})},
                          {QStringLiteral("viewportSize"), typeSchema({"object"})}});
+}
+
+QJsonObject layersResultSchema()
+{
+    return objectSchema({{QStringLiteral("layers"), typeSchema({"array"})}});
+}
+
+/// `channels.set`'s array of changes, one object per channel.
+QJsonObject channelPatchesSchema()
+{
+    QJsonObject range = objectParamSchema(
+        QStringLiteral("Channel values shown as black and as full intensity, or \"auto\" for the detected ones."),
+        {{QStringLiteral("min"), paramSchema("number", QStringLiteral("Value shown as black."))},
+         {QStringLiteral("max"), paramSchema("number", QStringLiteral("Value shown at full intensity, above min."))}});
+    // Either form: the keywords about properties do not constrain a string.
+    range.insert(QStringLiteral("type"),
+                 QJsonArray{QStringLiteral("object"), QStringLiteral("string")});
+
+    QJsonObject schema = paramSchema("array", QStringLiteral("The changes, one object per channel; what an object "
+                                                             "leaves out stays as it is."));
+    schema.insert(QStringLiteral("minItems"), 1);
+    schema.insert(
+        QStringLiteral("items"),
+        paramsSchema(
+            {{QStringLiteral("index"),
+              paramSchema("integer", QStringLiteral("The channel's index, as listed by slide.describe."))},
+             {QStringLiteral("visible"), paramSchema("boolean", QStringLiteral("Whether the channel is drawn."))},
+             {QStringLiteral("color"), paramSchema("string", QStringLiteral("Display colour as #rrggbb."))},
+             {QStringLiteral("intensity"), paramSchema("number", QStringLiteral("Brightness factor, from 0 to 4."))},
+             {QStringLiteral("displayRange"), range}},
+            {QStringLiteral("index")}));
+    return schema;
 }
 
 } // namespace
@@ -890,11 +1072,215 @@ static void registerViewCommands(app::AutomationServer& server, MainWindow& wind
         });
 }
 
+static void registerChannelCommands(app::AutomationServer& server, MainWindow& window)
+{
+    server.registerCommand(
+        {QStringLiteral("channels.set"),
+         QStringLiteral("Changes the visibility, colour, intensity or display range of channels as the Channels panel "
+                        "does, all of the changes or none; returns every channel as slide.describe lists them."),
+         paramsSchema({{QStringLiteral("channels"), channelPatchesSchema()}}, {QStringLiteral("channels")}),
+         objectSchema({{QStringLiteral("channels"), typeSchema({"array"})}})},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const ViewportWidget& viewport = window.viewport();
+            const auto patched =
+                applyChannelPatches(viewport.slideInfo().channels, params.value(QStringLiteral("channels")));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&patched)) {
+                respond.error(*error);
+                return;
+            }
+            window.applyChannelSettings(std::get<0>(patched));
+            // Read back from the viewport, so the answer is what is drawn.
+            respond.result(QJsonObject{{QStringLiteral("channels"), channelsJson(viewport.slideInfo().channels)}});
+        });
+}
+
+static void registerLayerCommands(app::AutomationServer& server, MainWindow& window)
+{
+    server.registerCommand(
+        {QStringLiteral("layers.list"),
+         QStringLiteral("Lists the scene's annotation layers from bottom to top, with the number of annotations on "
+                        "each and which one is active."),
+         noParamsSchema(), layersResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            respond.result(layersJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("layers.set"),
+         QStringLiteral("Shows, hides, locks, unlocks or fades one annotation layer; the change is saved with the "
+                        "scene's annotations; returns layers.list."),
+         paramsSchema(
+             {{QStringLiteral("id"),
+               paramSchema("string", QStringLiteral("The layer's id, as listed by layers.list."))},
+              {QStringLiteral("visible"),
+               paramSchema("boolean", QStringLiteral("Whether the layer's annotations are drawn. Unchanged when "
+                                                     "omitted."))},
+              {QStringLiteral("locked"),
+               paramSchema("boolean", QStringLiteral("Whether the layer's annotations are protected from editing. "
+                                                     "Unchanged when omitted."))},
+              {QStringLiteral("opacity"),
+               paramSchema("number", QStringLiteral("Opacity of the layer, clamped to 0 to 1. Unchanged when "
+                                                    "omitted."))}},
+             {QStringLiteral("id")}),
+         layersResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            app::AnnotationModel& model = window.annotationModel();
+            const auto patched = applyLayerPatch(model.layers(), params);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&patched)) {
+                respond.error(*error);
+                return;
+            }
+            const std::vector<core::AnnotationLayer>& layers = std::get<0>(patched);
+            if (!model.setLayers(layers)) {
+                std::string problem;
+                (void)core::isValidLayerList(layers, problem);
+                respond.error(jsonrpc::kRefused, QString::fromStdString(problem));
+                return;
+            }
+            respond.result(layersJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("layers.set_active"),
+         QStringLiteral("Makes a layer the active one, where the user's next annotation goes; returns layers.list."),
+         paramsSchema({{QStringLiteral("id"),
+                        paramSchema("string", QStringLiteral("The layer's id, as listed by layers.list."))}},
+                      {QStringLiteral("id")}),
+         layersResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto id = requireText(params, QStringLiteral("id"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&id)) {
+                respond.error(*error);
+                return;
+            }
+            const QString& layerId = std::get<QString>(id);
+            app::AnnotationModel& model = window.annotationModel();
+            // setActiveLayer() ignores an unknown id without a word.
+            if (core::findLayer(model.layers(), layerId.toStdString()) == nullptr) {
+                respond.error(itemNotFound(QStringLiteral("layer %1").arg(layerId)));
+                return;
+            }
+            model.setActiveLayer(layerId.toStdString());
+            respond.result(layersJson(window));
+        });
+}
+
+static void registerAnnotationCommands(app::AutomationServer& server, MainWindow& window)
+{
+    server.registerCommand(
+        {QStringLiteral("annotations.list"),
+         QStringLiteral("Lists the scene's annotations with type, label, classification, layer and bounds in level-0 "
+                        "pixels, those on hidden layers included, and their full geometry as GeoJSON on request."),
+         paramsSchema(
+             {{QStringLiteral("layer"),
+               paramSchema("string", QStringLiteral("Only annotations on the layer with this id. Every layer when "
+                                                    "omitted."))},
+              {QStringLiteral("selected"),
+               paramSchema("boolean", QStringLiteral("Whether to list only the selected annotation."), false)},
+              {QStringLiteral("geojson"),
+               paramSchema("boolean", QStringLiteral("Whether to add featureCollection, the listed annotations as the "
+                                                     "viewer's GeoJSON export writes them."),
+                           false)}}),
+         objectSchema({{QStringLiteral("annotations"), typeSchema({"array"})},
+                       {QStringLiteral("featureCollection"), typeSchema({"object"})}})},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto listed = listAnnotations(window, params);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&listed)) {
+                respond.error(*error);
+                return;
+            }
+            respond.result(std::get<QJsonObject>(listed));
+        });
+
+    QJsonObject selectId = typeSchema({"string", "null"});
+    selectId.insert(QStringLiteral("description"),
+                    QStringLiteral("The annotation's id, as listed by annotations.list, or null to select nothing."));
+    server.registerCommand(
+        {QStringLiteral("annotations.select"),
+         QStringLiteral("Selects an annotation, or clears the selection, without moving the view; an annotation on a "
+                        "hidden layer is refused; returns the selected id."),
+         paramsSchema({{QStringLiteral("id"), selectId}}, {QStringLiteral("id")}),
+         objectSchema({{QStringLiteral("selection"), typeSchema({"string", "null"})}})},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            app::AnnotationModel& model = window.annotationModel();
+            if (params.value(QStringLiteral("id")).isNull()) {
+                model.clearSelection();
+                respond.result(QJsonObject{{QStringLiteral("selection"), QJsonValue::Null}});
+                return;
+            }
+            const auto id = requireText(params, QStringLiteral("id"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&id)) {
+                respond.error(*error);
+                return;
+            }
+            const QString& annotationId = std::get<QString>(id);
+            if (const auto refused = selectAnnotation(model, annotationId)) {
+                respond.error(*refused);
+                return;
+            }
+            respond.result(QJsonObject{{QStringLiteral("selection"), annotationId}});
+        });
+
+    server.registerCommand(
+        {QStringLiteral("annotations.show"),
+         QStringLiteral("Moves the view to an annotation and the tissue around it, without selecting it; returns "
+                        "view.get."),
+         paramsSchema({{QStringLiteral("id"),
+                        paramSchema("string", QStringLiteral("The annotation's id, as listed by annotations.list."))}},
+                      {QStringLiteral("id")}),
+         viewResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto id = requireText(params, QStringLiteral("id"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&id)) {
+                respond.error(*error);
+                return;
+            }
+            const QString& annotationId = std::get<QString>(id);
+            if (window.annotationModel().find(annotationId.toStdString()) == nullptr) {
+                respond.error(itemNotFound(QStringLiteral("annotation %1").arg(annotationId)));
+                return;
+            }
+            window.viewport().showAnnotation(annotationId.toStdString());
+            respond.result(currentViewJson(window));
+        });
+}
+
 void registerViewerCommands(app::AutomationServer& server, MainWindow& window)
 {
     registerViewer(server, window);
     registerSlideCommands(server, window);
     registerViewCommands(server, window);
+    registerChannelCommands(server, window);
+    registerLayerCommands(server, window);
+    registerAnnotationCommands(server, window);
 }
 
 } // namespace slideio::viewer::ui
