@@ -363,7 +363,7 @@ the client never needs a second round trip to see it.
 | `layers.set` | `{id, visible?, locked?, opacity?}` | `layers.list` |
 | `layers.set_active` | `{id}` | `layers.list` |
 | `annotations.list` | `{layer?, selected?=false, geojson?=false}` | `{annotations:[{id, type, label, classification, layerId, bounds, selected}], featureCollection?}` — with `geojson`, `featureCollection` is `core::annotationsToGeoJson` over exactly the listed annotations, the file the export would write |
-| `annotations.select` | `{id: string \| null}` | `{selection}` |
+| `annotations.select` | `{id: string \| null}` | `{selection: null \| {annotationId}}` |
 | `annotations.show` | `{id}` | `view.get` — `showAnnotation`'s 15 % margin |
 | `results.open` | `{workspace, attachAnyway?=false}` | `results.describe` |
 | `results.close` | — | `{}` — the explicit close, which forgets the remembered attachment (ruling 2026-11-25) |
@@ -681,6 +681,12 @@ Unreleased: Added.
 - Same machine, same user, by the operating system: `UserAccessOption`,
   the instance folder under the user's local app data, no secret of the
   viewer's own. The listener is reachable from nothing outside the session.
+  *Note 2026-12-28:* Qt 6.7.3 does not give this on Windows by itself. It
+  creates the pipe without `PIPE_REJECT_REMOTE_CLIENTS`, so SMB carries it to
+  other computers. The server therefore keeps a connection only when
+  `GetNamedPipeClientComputerNameW` fails with `ERROR_PIPE_LOCAL`, and drops
+  every other one unanswered with a warning in the log. This check is
+  access-control code and needs Security review.
 - A snapshot is a rendering of a slide and may be PHI under the HIPAA
   Security Rule and personal data under the GDPR. It travels to the client
   process on the same machine and from there wherever that client sends it,
