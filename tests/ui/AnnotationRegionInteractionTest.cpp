@@ -2,7 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 using namespace slideio::viewer;
 using namespace slideio::viewer::ui;
@@ -119,6 +121,61 @@ TEST_CASE("wandWindow centres and clamps", "[ui][AnnotationRegionInteraction]")
     CHECK(wandWindow(QPoint(10, 10), viewport) == QRect(0, 0, 256, 256));
     CHECK(wandWindow(QPoint(1190, 890), viewport) == QRect(944, 644, 256, 256));
     CHECK(wandWindow(QPoint(100, 75), QSize(200, 150)) == QRect(0, 0, 200, 150));
+}
+
+TEST_CASE("wandDeviceRect scales the window to device pixels", "[ui][AnnotationRegionInteraction]")
+{
+    const QRect window(372, 272, 256, 256);
+    CHECK(wandDeviceRect(window, 1.0, QSize(1200, 900)) == QRect(372, 272, 256, 256));
+    CHECK(wandDeviceRect(window, 1.5, QSize(1800, 1350)) == QRect(558, 408, 384, 384));
+    CHECK(wandDeviceRect(window, 2.0, QSize(2400, 1800)) == QRect(744, 544, 512, 512));
+}
+
+TEST_CASE("wandDeviceRect never leaves the framebuffer", "[ui][AnnotationRegionInteraction]")
+{
+    // 1201 x 901 at 1.5 is 1801.5 x 1351.5, which the frame truncates and the
+    // window's far edge would round up.
+    const QRect corner = wandWindow(QPoint(1200, 900), QSize(1201, 901));
+    REQUIRE(corner == QRect(945, 645, 256, 256));
+    const QRect device = wandDeviceRect(corner, 1.5, QSize(1801, 1351));
+    CHECK(device.x() + device.width() == 1801);
+    CHECK(device.y() + device.height() == 1351);
+    CHECK(wandDeviceRect(QRect(), 1.5, QSize(1801, 1351)).isEmpty());
+    CHECK(wandDeviceRect(QRect(10, 10, 20, 20), 1.0, QSize(0, 0)).isEmpty());
+}
+
+TEST_CASE("wandSeedInWindow finds the pixel under the cursor", "[ui][AnnotationRegionInteraction]")
+{
+    CHECK(wandSeedInWindow(QPoint(500, 400), QRect(372, 272, 256, 256), 1.0) == QPoint(128, 128));
+    CHECK(wandSeedInWindow(QPoint(500, 400), QRect(558, 408, 384, 384), 1.5) == QPoint(192, 192));
+    CHECK(wandSeedInWindow(QPoint(500, 400), QRect(744, 544, 512, 512), 2.0) == QPoint(256, 256));
+}
+
+TEST_CASE("wandSeedInWindow stays inside at the window's edge", "[ui][AnnotationRegionInteraction]")
+{
+    CHECK(wandSeedInWindow(QPoint(0, 0), QRect(0, 0, 384, 384), 1.5) == QPoint(0, 0));
+    // 1200 * 1.5 is column 1800, the last one of a frame 1801 wide.
+    CHECK(wandSeedInWindow(QPoint(1200, 900), QRect(1418, 968, 383, 383), 1.5) == QPoint(382, 382));
+    // Beyond it, as when the widget shrank after the press.
+    CHECK(wandSeedInWindow(QPoint(1300, 1000), QRect(1418, 968, 383, 383), 1.5) == QPoint(382, 382));
+}
+
+TEST_CASE("wandPixelToScreen undoes wandDeviceRect", "[ui][AnnotationRegionInteraction]")
+{
+    CHECK(wandPixelToScreen({0.0, 0.0}, QRect(372, 272, 256, 256), 1.0) == QPointF(372.0, 272.0));
+    CHECK(wandPixelToScreen({384.0, 384.0}, QRect(558, 408, 384, 384), 1.5) == QPointF(628.0, 528.0));
+    CHECK(wandPixelToScreen({512.0, 256.0}, QRect(744, 544, 512, 512), 2.0) == QPointF(628.0, 400.0));
+    // A window whose corner had to round: the pixel's own position, not the
+    // window's.
+    CHECK(wandPixelToScreen({1.0, 2.0}, QRect(2, 4, 10, 10), 1.5) == QPointF(2.0, 4.0));
+}
+
+TEST_CASE("wandPixels flips the rows and drops alpha", "[ui][AnnotationRegionInteraction]")
+{
+    const std::vector<std::uint8_t> bottomUp{1, 2, 3, 99, 4,  5,  6,  99,  // bottom row
+                                             7, 8, 9, 99, 10, 11, 12, 99}; // top row
+    CHECK(wandPixels(bottomUp, QSize(2, 2)) == std::vector<std::uint8_t>{7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6});
+    CHECK(wandPixels({}, QSize(0, 0)).empty());
 }
 
 TEST_CASE("steppedBrushDiameter steps by a fifth and clamps", "[ui][AnnotationRegionInteraction]")

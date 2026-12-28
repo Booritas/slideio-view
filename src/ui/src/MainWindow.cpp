@@ -332,6 +332,7 @@ struct MainWindow::Impl
     QAction* rulerToolAction = nullptr;
     QAction* angleToolAction = nullptr;
     QAction* brushToolAction = nullptr;
+    QAction* wandToolAction = nullptr;
     QAction* preferencesAction = nullptr;
     QAction* openAnnotationsFolderAction = nullptr;
     QAction* importAnnotationsAction = nullptr;
@@ -817,6 +818,12 @@ struct MainWindow::Impl
         brushToolAction->setStatusTip(
             "Paint a region by dragging; Alt or Ctrl erases from the selected polygon; Ctrl+wheel sets the size");
 
+        wandToolAction = new QAction("&Wand", owner);
+        wandToolAction->setCheckable(true);
+        wandToolAction->setShortcut(QKeySequence("W"));
+        wandToolAction->setStatusTip("Click tissue to select pixels of similar colour; drag to add; "
+                                     "Alt or Ctrl erases; Ctrl+wheel sets the tolerance");
+
         // These are the only bare-letter shortcuts in the application; every
         // other one here is modifier-qualified. Qt matches shortcuts before the
         // key reaches the focus widget, so at the default window scope "v" and
@@ -836,6 +843,7 @@ struct MainWindow::Impl
         rulerToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         angleToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         brushToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        wandToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
 
         auto* toolGroup = new QActionGroup(owner);
         toolGroup->setExclusive(true);
@@ -850,6 +858,7 @@ struct MainWindow::Impl
         toolGroup->addAction(rulerToolAction);
         toolGroup->addAction(angleToolAction);
         toolGroup->addAction(brushToolAction);
+        toolGroup->addAction(wandToolAction);
         // Spec §6: no drawing tools without a slide. Enabled and disabled from
         // ViewportWidget::annotationsAvailableChanged, which says more than
         // "a slide is open": an associated image and a slide whose annotation
@@ -864,6 +873,7 @@ struct MainWindow::Impl
         rulerToolAction->setEnabled(false);
         angleToolAction->setEnabled(false);
         brushToolAction->setEnabled(false);
+        wandToolAction->setEnabled(false);
 
         importAnnotationsAction = new QAction("&Import Annotations...", owner);
         importAnnotationsAction->setStatusTip(
@@ -1054,6 +1064,7 @@ struct MainWindow::Impl
         toolsMenu->addAction(rulerToolAction);
         toolsMenu->addAction(angleToolAction);
         toolsMenu->addAction(brushToolAction);
+        toolsMenu->addAction(wandToolAction);
         // Preferences lives here rather than under Edit, which holds only Undo
         // and Redo. setMenuRole() moves it to the application menu on macOS
         // regardless. (The comment here used to say there was no Edit menu at
@@ -1221,6 +1232,7 @@ struct MainWindow::Impl
         viewportWidget->addAction(rulerToolAction);
         viewportWidget->addAction(angleToolAction);
         viewportWidget->addAction(brushToolAction);
+        viewportWidget->addAction(wandToolAction);
 
         QObject::connect(panToolAction, &QAction::triggered, owner, [this]() {
             viewportWidget->setActiveTool(AnnotationTool::Pan);
@@ -1276,6 +1288,9 @@ struct MainWindow::Impl
         QObject::connect(brushToolAction, &QAction::triggered, owner, [selectDrawingTool]() {
             selectDrawingTool(AnnotationTool::Brush);
         });
+        QObject::connect(wandToolAction, &QAction::triggered, owner, [selectDrawingTool]() {
+            selectDrawingTool(AnnotationTool::Wand);
+        });
 
         QObject::connect(preferencesAction, &QAction::triggered, owner, [this]() {
             openPreferences();
@@ -1327,11 +1342,17 @@ struct MainWindow::Impl
                              rulerToolAction->setChecked(tool == AnnotationTool::Ruler);
                              angleToolAction->setChecked(tool == AnnotationTool::Angle);
                              brushToolAction->setChecked(tool == AnnotationTool::Brush);
+                             wandToolAction->setChecked(tool == AnnotationTool::Wand);
                              if (tool == AnnotationTool::Brush) {
                                  // Erasing and sizing have no control on screen.
                                  statusBarManager->showTransientMessage(
                                      tr("Paint a region by dragging; Alt or Ctrl erases from the "
                                         "selected polygon; Ctrl+wheel sets the size"));
+                             }
+                             if (tool == AnnotationTool::Wand) {
+                                 statusBarManager->showTransientMessage(
+                                     tr("Click tissue to select pixels of similar colour; drag to add; "
+                                        "Alt or Ctrl erases; Ctrl+wheel sets the tolerance"));
                              }
                              if (isNPointTool(tool)) {
                                  // A user who clicks once and does not know how
@@ -1732,6 +1753,7 @@ struct MainWindow::Impl
             rulerToolAction->setEnabled(false);
             angleToolAction->setEnabled(false);
             brushToolAction->setEnabled(false);
+            wandToolAction->setEnabled(false);
             closeAction->setEnabled(false);
             exportCountsAction->setEnabled(false);
             exportMeasurementsAction->setEnabled(false);
@@ -2640,6 +2662,7 @@ void MainWindow::Impl::applyAnnotationAvailability(bool available, const QString
     rulerToolAction->setEnabled(available);
     angleToolAction->setEnabled(available);
     brushToolAction->setEnabled(available);
+    wandToolAction->setEnabled(available);
     // Import creates annotations, so it follows the tools, not the exports.
     importAnnotationsAction->setEnabled(available);
     // Same gate for the properties editor's fields. A read-only slide still

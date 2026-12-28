@@ -5,10 +5,14 @@
 #include "slideio/viewer/ui/AnnotationInteraction.h"
 
 #include <QPoint>
+#include <QPointF>
 #include <QRect>
 #include <QSize>
 #include <QString>
 #include <Qt>
+
+#include <cstdint>
+#include <vector>
 
 /// The decisions behind the Brush and Wand tools, pure for the same reason as
 /// AnnotationInteraction: no test binary creates a QApplication.
@@ -93,6 +97,22 @@ struct StrokeTargetDecision
 /// The `windowPx` square centred on `cursor`, shifted to stay inside the
 /// viewport, and shrunk only when the viewport itself is smaller.
 [[nodiscard]] QRect wandWindow(QPoint cursor, QSize viewportSize, int windowPx = kWandWindowPx);
+
+/// `window` in device pixels, y down, kept inside `framebuffer`: at a fractional
+/// device pixel ratio the rounded edges can fall one pixel outside it, where
+/// what glReadPixels returns is undefined.
+[[nodiscard]] QRect wandDeviceRect(const QRect& window, double devicePixelRatio, QSize framebuffer);
+
+/// The device pixel of `deviceRect` under the screen position `seed`, relative
+/// to its corner and kept inside it.
+[[nodiscard]] QPoint wandSeedInWindow(QPoint seed, const QRect& deviceRect, double devicePixelRatio);
+
+/// The screen position of `pixel`, given relative to the corner of `deviceRect`.
+[[nodiscard]] QPointF wandPixelToScreen(core::PointF pixel, const QRect& deviceRect, double devicePixelRatio);
+
+/// What glReadPixels returns -- RGBA, bottom row first, tightly packed -- as the
+/// RGB, top row first, that core::wandRegion takes. Alpha is dropped.
+[[nodiscard]] std::vector<std::uint8_t> wandPixels(const std::vector<std::uint8_t>& rgbaBottomUp, QSize size);
 
 /// The diameter after `wheelSteps` notches: a fifth larger or smaller each, so
 /// the step feels the same at 4 px and at 400 px, and never less than 1 px.

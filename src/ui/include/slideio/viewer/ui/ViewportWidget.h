@@ -425,6 +425,15 @@ private:
     /// is reported, the rest are not.
     void addRegionStamp(const core::PolygonGeometry& stamp);
 
+    /// Asks the next frame for a wand sample at `cursor`, in screen pixels,
+    /// replacing one not yet served.
+    void requestWandSample(QPoint cursor);
+
+    /// Reads the requested window back from the frame, grows the region and
+    /// stamps it into the live stroke, then commits if the button is already
+    /// up. Only paintGL may call this, after the tiles and before the overlay.
+    void serveWandRequest();
+
     /// Ends the live stroke and keeps what it made, as one undo step. Safe to
     /// call with no stroke live.
     ///
