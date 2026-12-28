@@ -511,6 +511,97 @@ Against the installed build:
 - AT13 Measurements CSV and counts CSV with a region in a category: counted
   once, area and perimeter present.
 
+### Results, 2026-12-28
+
+Run against the installed build of b41d4a5 on `JP2K-33003-1.svs` at the fit
+zoom of 7.5%, driven with synthetic input. **12 of 13 pass, and AT6 passes in
+part, with one defect found.** Areas in px² are read from the annotation file.
+Alt was tested with the real key held and the button messages posted to the
+window, because AltSnap takes Alt+drag on this desktop, as in group AS.
+
+| Check | Result | Observed |
+|---|---|---|
+| AT1 | pass | One closing stroke gave "Region 1", type Region: outer 12 427 961 px² (39 vertices), one hole of 6 668 838 px² (37), 5 759 123 px² net. The panel showed 359000 µm² and 5.42 mm; the outer ring alone is 3.13 mm. Undo read "Undo Draw Region". |
+| AT2 | pass | Brushing the hole shut gave a polygon; Ctrl+Z brought back the same region, Ctrl+Y the polygon. The row changed at the release, not while the button was held, in three cases: unlabelled ("Region 1" to "Polygon 1", number kept), labelled, and labelled under an active filter. Escape restored region and row, and an Escape during an Alt stroke that had just opened a hole restored the polygon. |
+| AT3 | pass | Alt+drag through the filled disc: one hole of 1 006 808 px², 52 vertices, panel 713000 µm². The file is excerpted below. |
+| AT4 | pass | One C-shaped polygon, 91 vertices, no hole. Fill Holes became disabled. |
+| AT5 | pass | A single stamp and a short stroke inside the hole were both refused, and the file was not rewritten. The message was "That does not touch the selected shape; a shape is one piece.", the adding form of the two-pieces refusal. |
+| AT6 | in part | See below. |
+| AT7 | pass | The summary said "1 annotation will be added." and named no skipped holes. One region, "holed tissue", class Tissue, 16 000 000 less 1 000 000 and 500 000 px²; both holes drawn unfilled. |
+| AT8 | pass | QuPath 0.7.0 read both regions with their holes; output below. |
+| AT9 | pass | A click in the hole selected nothing. A click 3 px inside the hole's edge selected the region, and both rings carried the selection outline. |
+| AT10 | pass | One "Undo Fill Holes" step. Type, area and perimeter in the panel followed the fill, the undo and the redo (359000 and 776000 µm²). `Ctrl+Shift+H` worked with focus in the viewport, on a list row and in the filter box. The Edit action was disabled for a polygon, with nothing selected, on a locked layer, on a read-only slide and with the slide closed. The row menu's Fill Holes stays enabled on a region and answers "Layer Diagnostic is locked" or "These annotations are open read-only and cannot be changed."; nothing changed. |
+| AT11 | pass | No handles. The same double-click on the filled polygon showed them. |
+| AT12 | pass | The build of 21716e5 refused the AT3 file: "unknown geometry type 'region' -- this file may have been written by a newer version of the viewer". The SHA-256 was the same before the open, with the dialog up, and after a brush attempt and a close. |
+| AT13 | pass | Counts: Tumor 1, Tissue 1. Measurements: both rows typed `region`, with area and perimeter (14 500 000 px² and 23 236.07 px for the AT7 region), `area_note` empty, header unchanged. |
+
+Also seen under AT9: with a marker and a text inside the hole and the region
+selected, brush strokes begun on either one edited the region, and Alt dabs on
+either changed nothing and added no undo step.
+
+**AT6, wand over textured tissue.** AS9 does not name its spot, so eight spots
+were dragged 120 px at tolerance 21, first on this build and then on the
+pre-region one. Each drag has 15 samples after the first.
+
+| Spot | Samples that grew the region, before | now | Holes now |
+|---|---|---|---|
+| wall, left | 0 | 0 | 0 |
+| wall, bottom | 3 | 9 | 7 |
+| wall, top | 3 | 8 | 4 |
+| wall, right | 0 | 0 | 0 |
+| fat, left | 2 | 4 | 4 |
+| fat, below | 7 | 11 | 4 |
+| node, top left | 0 | 1 | 1 |
+| stroma, right | 2 | 2 | 0 |
+
+Growth was read from the screen. The old build gave the hole message at five
+spots, this one at none. For exact refusals, the 16 samples of three spots were
+clicked one by one and put through `core::regionUnion`, with and without holes
+allowed. A clicked shape is simplified once more than a drag's sample, so the
+counts are close to the drag's rather than identical:
+
+| Spot | Refused, holes not allowed | Refused, this build |
+|---|---|---|
+| wall, bottom | 6 of 15 | 0 of 15 |
+| fat, left | 3 of 15 | 1 of 15 |
+| wall, right | 13 of 15 | 13 of 15 |
+
+**Defect: the right wall still adds nothing, with a false "two pieces"
+message.** The first refused sample would have given one piece with 36 holes;
+JTS joins the same two polygons into one polygon. Clipper returned one of the
+holes as a ring that touches itself in the MIDDLE of one of its own edges, at
+(13242.131, 7464.500). Un-pinching cuts only at repeated vertices, so the ring
+stays whole, `isSelfIntersecting` reports it, and the stamp is refused as
+`WouldSplit`. The region then never reaches the later samples, most of which
+are refused because they lie apart from it. Pixel contours are axis-aligned,
+so such touches are ordinary there and not a rounding rarity. Not fixed in
+this round; deferred finding 246.
+
+The file AT3 left after autosave, `schemaVersion` 1:
+
+```json
+"type": "region",
+"geometry": {
+  "type": "region",
+  "outer": [
+    {"x": 8304.375042, "y": 5270.261201},
+    {"x": 8621.685186, "y": 5360.115794},
+    ... 39 points
+  ],
+  "holes": [ [ ... 52 points ] ]
+}
+```
+
+The console output of AT8, from QuPath's `PathIO.readObjects`:
+
+```
+objects=2
+AREA type=Polygon holes=2 area=1.45E7 class=Tissue
+AREA type=Polygon holes=1 area=3366671.6205871105 class=Tumor
+```
+
+The viewer's own area for the second is 3 366 672.94 px².
+
 ## 14. Everywhere else
 
 - `CLAUDE.md`: architecture table (no new file), a Key Design Decision
@@ -582,3 +673,20 @@ Against the installed build:
     concave notch between boundary vertices along an edge whose midpoint is
     still inside is the rare case that remains, and it measures slightly
     wrong rather than being withheld.
+
+**Rulings made during implementation**, already worked into the sections
+named:
+
+- **Nesting is four rules, not a first-vertex test** (§9): every hole vertex
+  inside or on the outer ring and one strictly inside; edges between boundary
+  points checked at their midpoint, also between holes; no hole vertex inside
+  another hole; no outer vertex inside a hole.
+- **Across rings only a proper crossing or a collinear overlap counts** (§5).
+  A vertex in the middle of another ring's edge is a touch.
+- **Touching rings must not close a cycle** (§7, Stability). The rings and the
+  touch points are the nodes of the graph. This replaced a second reading of
+  the result through Clipper.
+- **Simplification that makes rings cross or leaves them un-nested falls back
+  to the unsimplified rings** (§7).
+- **The import counts a hole's positions without removing duplicates** (§9),
+  as it does for an exterior ring.
