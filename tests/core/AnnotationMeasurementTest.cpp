@@ -755,3 +755,22 @@ TEST_CASE("measureKnown on a region reuses the answer", "[core][AnnotationMeasur
     CHECK_FALSE(metrics.area.has_value());
     CHECK(metrics.selfIntersecting);
 }
+
+TEST_CASE("ringsCross finds a crossing or a shared edge, not a touch", "[core][AnnotationMeasurement][Region]")
+{
+    using slideio::viewer::core::PointF;
+    using slideio::viewer::core::Ring;
+    using slideio::viewer::core::ringsCross;
+    const auto box = [](double x, double y, double w, double h) {
+        return Ring{PointF{x, y}, PointF{x + w, y}, PointF{x + w, y + h}, PointF{x, y + h}};
+    };
+    const Ring square = box(0, 0, 10, 10);
+    CHECK(ringsCross(square, box(5, 5, 10, 10)));
+    CHECK_FALSE(ringsCross(square, box(2, 2, 3, 3)));
+    CHECK_FALSE(ringsCross(square, box(20, 20, 3, 3)));
+    // Boxes that meet only in a line or a point: the shared edge still counts.
+    CHECK(ringsCross(square, box(10, 2, 5, 5)));
+    CHECK_FALSE(ringsCross(square, box(10, 10, 5, 5)));
+    CHECK_FALSE(ringsCross(square, Ring{}));
+    CHECK_FALSE(ringsCross(Ring{}, square));
+}
