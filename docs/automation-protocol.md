@@ -93,7 +93,7 @@ Every error carries its name in `data.name`:
 | -32601 | `MethodNotFound` | no such command | `detail`: the method |
 | -32602 | `InvalidParams` | a parameter is missing or wrong | `detail`: the parameter; absent when `params` is not an object |
 | 1000 | `NoSlide` | the command needs an open slide, or a scene rather than an associated image | |
-| 1001 | `Busy` | a dialog is open, or a slide is being opened | `reason` |
+| 1001 | `Busy` | a dialog is open; or, for `slide.open` and `slide.set_scene`, a slide is being opened | `reason` |
 | 1002 | `Refused` | the viewer does not allow it now | `detail`; `attachAnyway` from `results.open` |
 | 1003 | `NotFound` | no such scene, channel, layer, annotation, class or workspace | `detail`: what is missing |
 | 1004 | `Failed` | the command ran and failed; `message` says why | |
@@ -107,6 +107,11 @@ Every error carries its name in `data.name`:
 ```
 
 Decide by `code` or `data.name`. `message` is for people and may change.
+
+**While a slide is being opened**, no slide is open yet, so most commands answer
+`NoSlide`. Only `slide.open` and `slide.set_scene` answer `Busy`, and
+`slide.close` cancels the open. `viewer.state` tells the two apart: `loading` is
+true while an open is under way.
 
 ## Dialogs
 
@@ -159,17 +164,27 @@ can be negative.
 ## Revision
 
 `viewer.state`, the `view.*` commands and `annotations.show` report `revision`, a
-number that grows whenever what the user is looking at changes:
+number that counts changes to where and how the user is looking at the slide. It
+grows when:
 
-- a slide or scene opened or closed
-- the view moved or zoomed, or another Z slice or time frame was chosen
-- channel settings
-- annotation layers: visibility, lock, opacity, name, order
-- processing results attached or detached
+- a slide or scene is opened or closed
+- the view is moved, zoomed or resized with the window
+- another Z slice or time frame is chosen
+- channel settings change
+- the list of annotation layers changes: visibility, lock, opacity, name, order
+- processing results are attached or detached
 
-It does not grow when attached results are refreshed or drawn differently, when
-the selection changes, or when another layer becomes active. One action may raise
-it by more than one, so compare for equality only.
+It does not grow when:
+
+- annotations are drawn, edited, deleted or undone
+- colour management is turned on or off in the normal colour view
+- the calibration changes
+- attached results are refreshed or drawn differently
+- the selection changes, or another layer becomes active
+
+**An unchanged revision does not mean an identical picture or an identical list of
+annotations.** Ask again for whatever has to be current. One action may raise the
+revision by more than one, so compare for equality only.
 
 `view.navigate` and `view.snapshot` take `expectedRevision`. When the state has
 moved on, they do nothing and answer `StaleContext`. Use it to show the user
@@ -182,10 +197,12 @@ something only if they have not moved since:
 
 ## Commands
 
-Commands named "returns `view.get`" and the like return the same object as that
-command. All commands except `viewer.*`, `slide.open` and `slide.close` need a
-scene on screen and answer `NoSlide` without one. In the examples `…` stands for the rest of a long string or list. The
-paths of files written for the examples were shortened to `D:/work`.
+A command that "returns `view.get`" returns the same object as `view.get` does.
+All commands except `viewer.*`, `slide.open` and `slide.close` need a scene on
+screen and answer `NoSlide` without one.
+
+In the examples, `…` stands for the rest of a long string or list. The paths of
+files written for the examples were shortened to `D:/work`.
 
 ### Viewer
 
@@ -383,6 +400,12 @@ Takes a PNG picture of the view as the user sees it, after its tiles have loaded
 - The picture is never enlarged. The minimap, the scale bar and the Z/T sliders
   are not in it.
 - `savePath` replaces an existing file without asking.
+- The centre of `region` is limited as `view.navigate` limits it.
+- **`expectedRevision` is checked only at the start.** When the user moves the
+  view during the wait, the picture is of the new view. Read `rect` in the result
+  rather than assuming `region`.
+- When the slide is closed during the wait, the answer is `Failed` with "no frame
+  could be captured".
 
 ```
 > {"jsonrpc":"2.0","id":21,"method":"view.snapshot","params":{"maxEdge":800}}
@@ -441,11 +464,16 @@ Either all changes are applied or, on an error, none. An unknown index is
 
 ### Annotation layers
 
-`layers.*` and `annotations.*` need the scene's annotations. When the annotation
-file could not be loaded, they answer `Refused` with `data.detail`
-`"annotationsNotLoaded"`, so that a failed load is never read as "no
-annotations". A scene that has no annotation file yet counts as loaded and
-answers normally.
+`layers.*` and `annotations.*` need the scene's annotations. They answer `Refused`
+with `data.detail` `"annotationsNotLoaded"` when:
+
+- the annotation file could not be loaded
+- the stored annotations were saved for another slide and the user chose to
+  ignore them
+- the viewer could not identify the slide, so that its `slideId` is empty
+
+This way missing annotations are never read as "no annotations". A scene that has
+no annotation file yet counts as loaded and answers normally.
 
 #### `layers.list`
 
@@ -617,6 +645,15 @@ A layer has `index`, `name`, `objectCount`, `unclassifiedCount`, `stageState`,
 the settings of `results.set_layer`. `view.colour` is the colour in use, also
 when it is the default one.
 
+| `stageState` | Meaning for the layer |
+|---|---|
+| `""` | its stages are complete and up to date, or have not started |
+| `"running"` | a stage was writing to it when the results were last read |
+| `"stale"` | its objects are out of date with their inputs, but still drawn and counted |
+| `"failed"` | a stage that writes to it failed; that stage's objects are not included |
+
+To see whether a run is writing now, use `updating` rather than `stageState`.
+
 Counts are for the whole layer and for completed stages only. While `updating` is
 true a run is writing to the layer. `selection` can be null for a moment after a
 click, until the details have been read.
@@ -684,10 +721,16 @@ reading this document:
 
 ## Security and patient data
 
-- **Local only.** The endpoint is a named pipe or a Unix domain socket. The
-  viewer opens no network port.
-- **Same user only.** The operating system admits only programs of the user who
-  runs the viewer (Qt's `UserAccessOption`).
+- **No network port.** The endpoint is a named pipe on Windows and a Unix domain
+  socket elsewhere. A Unix domain socket cannot be reached from another computer.
+- **On Windows the pipe is not limited to this computer.** Windows file sharing
+  (SMB) also carries named pipes. The Qt version this viewer uses, 6.7.3, does not
+  create the pipe with `PIPE_REJECT_REMOTE_CLIENTS`, the flag that refuses such
+  connections. A program on another computer could therefore connect if SMB
+  reaches this one and it signs in as the user who runs the viewer. Block
+  incoming SMB where that matters.
+- **Same user only.** The operating system admits only the user who runs the
+  viewer (Qt's `UserAccessOption`).
 - **No token.** Every program of that user can connect, open any slide the user
   can read, and take snapshots. The viewer relies on being installed in a secure
   environment. An installation outside one should turn *Allow local automation
