@@ -16,9 +16,22 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <atomic>
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <thread>
+
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using slideio::viewer::app::AutomationServer;
 using slideio::viewer::app::Responder;
@@ -284,6 +297,164 @@ TEST_CASE("a line over the limit closes the connection", "[AutomationServer]")
     CHECK(client.readAll().isEmpty());
     CHECK(server.isListening());
 }
+
+TEST_CASE("a terminated line over the limit is not run", "[AutomationServer]")
+{
+    coreApplication();
+    AutomationServer server;
+    int calls = 0;
+    server.registerCommand({"a", "", {}, {}}, [&](const QJsonObject& params, Responder respond) {
+        ++calls;
+        answerOk(params, respond);
+    });
+    REQUIRE(server.listen(uniqueName()));
+    QLocalSocket client;
+    REQUIRE(connectClient(client, server));
+
+    // A valid request, padded with spaces. At the limit it is answered; one
+    // byte longer it closes the connection, although its newline has arrived.
+    const QByteArray line = request(1, "a").trimmed();
+    const auto padded = [&line](qint64 length) { return line + QByteArray(length - line.size(), ' ') + '\n'; };
+    CHECK(toObject(roundTrip(client, padded(AutomationServer::kMaxLineBytes)))["result"].toString() == "ok");
+    CHECK(calls == 1);
+
+    client.write(padded(AutomationServer::kMaxLineBytes + 1));
+    CHECK(waitUntil([&] { return server.clientCount() == 0; }, kTimeoutMs));
+    CHECK(waitUntil([&] { return client.state() == QLocalSocket::UnconnectedState; }, kTimeoutMs));
+    CHECK(client.readAll().isEmpty());
+    CHECK(calls == 1);
+}
+
+TEST_CASE("a parameter the schema forbids is refused by its path", "[AutomationServer]")
+{
+    coreApplication();
+    AutomationServer server;
+    int calls = 0;
+    const auto handler = [&](const QJsonObject& params, Responder respond) {
+        ++calls;
+        answerOk(params, respond);
+    };
+    const QJsonObject closed = QJsonDocument::fromJson(R"({"type":"object","additionalProperties":false,"properties":{
+        "z":{"type":"integer"},
+        "free":{"type":"object"},
+        "center":{"type":"object","additionalProperties":false,"properties":{"x":{},"y":{}}},
+        "channels":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
+            "index":{"type":"integer"},"color":{"type":"string"},
+            "range":{"type":["object","string"],"additionalProperties":false,"properties":{"min":{},"max":{}}}}}}}})")
+                                   .object();
+    REQUIRE_FALSE(closed.isEmpty());
+    QJsonObject open = closed;
+    open.remove("additionalProperties");
+    server.registerCommand({"closed", "", closed, {}}, handler);
+    server.registerCommand({"none", "", QJsonObject{{"type", "object"}, {"additionalProperties", false}}, {}},
+                           handler);
+    server.registerCommand({"open", "", open, {}}, handler);
+    server.registerCommand({"schemaless", "", {}, {}}, handler);
+    REQUIRE(server.listen(uniqueName()));
+    QLocalSocket client;
+    REQUIRE(connectClient(client, server));
+    const auto send = [&](const char* method, const char* params) {
+        return toObject(roundTrip(client, QByteArray(R"({"jsonrpc":"2.0","id":1,"method":")") + method
+                                              + R"(","params":)" + params + "}\n"));
+    };
+
+    const QList<QStringList> refused = {
+        {"closed", R"({"z":1,"centre":{"x":1,"y":1}})", "centre"},
+        {"closed", R"({"center":{"x":1,"y":1,"w":2}})", "center.w"},
+        {"closed", R"({"channels":[{"index":0,"colour":"#ff0000"}]})", "channels[0].colour"},
+        {"closed", R"({"channels":[{"index":0},{"index":1,"range":{"min":0,"mx":1}}]})", "channels[1].range.mx"},
+        {"none", R"({"a":1})", "a"},
+        {"open", R"({"extra":1,"center":{"w":2}})", "center.w"},
+    };
+    for (const QStringList& each : refused) {
+        INFO(each[1].toStdString());
+        const QJsonObject error =
+            send(each[0].toUtf8().constData(), each[1].toUtf8().constData())["error"].toObject();
+        CHECK(error["code"].toInt() == jsonrpc::kInvalidParams);
+        CHECK(error["data"].toObject()["detail"].toString() == each[2]);
+        CHECK(error["message"].toString().contains(each[2]));
+    }
+    CHECK(calls == 0);
+
+    const QList<QStringList> accepted = {
+        {"closed", R"({"z":1,"center":{"x":1,"y":1},"channels":[{"index":0,"range":{"min":0,"max":1}}]})"},
+        {"closed", R"({"channels":[{"index":0,"range":"auto"}],"free":{"anything":{"goes":1}}})"},
+        // The wrong type is the handler's to refuse, in its own words.
+        {"closed", R"({"channels":5,"center":[1]})"},
+        {"none", "{}"},
+        {"open", R"({"extra":{"deep":1}})"},
+        {"schemaless", R"({"extra":1})"},
+    };
+    for (const QStringList& each : accepted) {
+        INFO(each[1].toStdString());
+        CHECK(send(each[0].toUtf8().constData(), each[1].toUtf8().constData())["result"].toString() == "ok");
+    }
+    CHECK(calls == accepted.size());
+}
+
+#ifdef Q_OS_WIN
+TEST_CASE("a client that reaches the pipe over the network is dropped", "[AutomationServer]")
+{
+    coreApplication();
+    AutomationServer server;
+    int calls = 0;
+    QStringList refusals;
+    server.registerCommand({"a", "", {}, {}}, [&](const QJsonObject& params, Responder respond) {
+        ++calls;
+        answerOk(params, respond);
+    });
+    QObject::connect(&server, &AutomationServer::clientRefused, &server,
+                     [&](const QString& reason) { refusals << reason; });
+    const QString name = uniqueName();
+    REQUIRE(server.listen(name));
+
+    // The loopback address goes through SMB, as another computer would. On a
+    // thread of its own, because these calls block until this one serves them.
+    const std::wstring remote = (QStringLiteral(R"(\\127.0.0.1\pipe\)") + name).toStdWString();
+    const QByteArray line = request(1, "a");
+    DWORD openError = 0;
+    DWORD available = 0;
+    bool dropped = false;
+    std::atomic<bool> finished = false;
+    std::thread client([&] {
+        const HANDLE pipe =
+            CreateFileW(remote.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            openError = GetLastError();
+        } else {
+            DWORD written = 0;
+            (void)WriteFile(pipe, line.constData(), static_cast<DWORD>(line.size()), &written, nullptr);
+            // Peeked, never read: a read would block for good on a server that
+            // kept the connection.
+            for (int waited = 0; waited < kTimeoutMs && !dropped && available == 0; waited += 10) {
+                dropped = !PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr);
+                Sleep(10);
+            }
+            CloseHandle(pipe);
+        }
+        finished = true;
+    });
+    const bool ended = waitUntil([&] { return finished.load(); }, 3 * kTimeoutMs);
+    if (!ended) {
+        server.close(); // breaks whatever the thread is waiting for
+    }
+    client.join();
+    REQUIRE(ended);
+    if (openError != 0) {
+        SKIP("this computer serves no named pipes over SMB, error " << openError);
+    }
+    CHECK(dropped);
+    CHECK(available == 0);
+    CHECK(refusals.size() == 1);
+    CHECK(calls == 0);
+    CHECK(server.clientCount() == 0);
+
+    QLocalSocket local;
+    REQUIRE(connectClient(local, server));
+    CHECK(call(local, "a")["result"].toString() == "ok");
+    CHECK(refusals.size() == 1);
+}
+#endif
 
 TEST_CASE("a 4 MiB result arrives as one line", "[AutomationServer]")
 {

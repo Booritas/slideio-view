@@ -57,6 +57,15 @@ using Handler = std::function<void(const QJsonObject& params, Responder respond)
 /// The automation endpoint: newline-delimited JSON-RPC 2.0 over a local socket
 /// only this user can open, dispatched to registered commands on the thread the
 /// server lives in.
+///
+/// ACCESS-CONTROL CODE: a change to how connections are accepted needs Security
+/// review. UserAccessOption limits the endpoint to this user, not to this
+/// computer: Qt 6.7.3 creates the Windows pipe without
+/// PIPE_REJECT_REMOTE_CLIENTS, so the same account could reach it from another
+/// machine over SMB (\\host\pipe\...). Every accepted Windows connection is
+/// therefore asked where its client runs, and is kept only when Windows answers
+/// that it is local. Any other answer, a failure to answer included, drops it
+/// without a reply.
 class AutomationServer : public QObject
 {
     Q_OBJECT
@@ -77,7 +86,10 @@ public:
     bool isListening() const;
     QString fullServerName() const;
 
-    /// Replaces an earlier registration of the same name.
+    /// Replaces an earlier registration of the same name. Where the parameter
+    /// schema says `additionalProperties: false`, at any depth of its
+    /// `properties` and `items`, a request with a key it does not name is
+    /// answered kInvalidParams and the handler does not run.
     void registerCommand(CommandSpec spec, Handler handler);
     /// One {name, description, params, result} per command, sorted by name.
     QJsonArray catalog() const;
@@ -96,6 +108,9 @@ signals:
     void clientCountChanged(int count);
     /// Emitted for every well-formed request, before it is dispatched.
     void commandReceived(const QString& method, const QJsonObject& params);
+    /// A connection was dropped unserved, not being known to be local. The
+    /// reason may hold a computer name the client's side chose.
+    void clientRefused(const QString& reason);
 
 private:
     struct Connection
