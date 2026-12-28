@@ -574,8 +574,14 @@ holes as a ring that touches itself in the MIDDLE of one of its own edges, at
 stays whole, `isSelfIntersecting` reports it, and the stamp is refused as
 `WouldSplit`. The region then never reaches the later samples, most of which
 are refused because they lie apart from it. Pixel contours are axis-aligned,
-so such touches are ordinary there and not a rounding rarity. Not fixed in
-this round; deferred finding 246.
+so such touches are ordinary there and not a rounding rarity. Deferred finding
+246.
+
+**Fixed after the final review, in both forms.** The review found that the same
+ring was accepted when no other ring touched, and stored with its area withheld.
+Every vertex of a ring that lies exactly on another of its own edges is now
+inserted into that edge before un-pinching, so the ring is cut there like at a
+repeated vertex. The right wall has not been dragged again on the fixed build.
 
 The file AT3 left after autosave, `schemaVersion` 1:
 
