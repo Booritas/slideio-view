@@ -1072,6 +1072,12 @@ static void registerSlideCommands(app::AutomationServer& server, MainWindow& win
                 respond.error(invalidParam(QStringLiteral("path"), QStringLiteral("path is required.")));
                 return;
             }
+            // Recent Files keeps the path, and a relative one would name another
+            // file when the viewer is next started elsewhere.
+            if (const auto relative = pathRefusal(QStringLiteral("path"), *file)) {
+                respond.error(*relative);
+                return;
+            }
             const auto scene = readInteger(params, QStringLiteral("scene"), 0);
             if (const auto* error = std::get_if<jsonrpc::CommandError>(&scene)) {
                 respond.error(*error);

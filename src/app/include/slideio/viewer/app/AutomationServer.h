@@ -57,7 +57,8 @@ using Handler = std::function<void(const QJsonObject& params, Responder respond)
 /// The path of the first key in `value` that `schema` does not name and forbids
 /// by `additionalProperties: false`, such as "channels[0].colour"; the check
 /// every request passes before its handler runs. `path` is where `value` is.
-/// Descends no deeper than the schema does.
+/// Objects are followed only where the schema names their keys; nested arrays are
+/// followed as deep as the value goes, also where `items` is missing or empty.
 [[nodiscard]] std::optional<QString> unknownParameter(const QJsonObject& schema, const QJsonValue& value,
                                                       const QString& path = {});
 
