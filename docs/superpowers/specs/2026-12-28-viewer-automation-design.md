@@ -6,7 +6,7 @@ what the user sees, navigate, switch channels and layers, and show processing
 results — while the user watches the same window.
 
 Date: 2026-12-28
-Status: draft, for the owner's approval
+Status: approved 2026-12-28 with the additions of §13 call 16
 Branch: `feat/automation`, from `main` at `ad610af`
 Requested 2026-12-28: "I need automation for the viewer. It should be
 possible to control the application. The primary target is an MCP that
@@ -277,6 +277,11 @@ the command registry and the error vocabulary leave room for them (§9).
   connection, disconnection and command (the command's name and its
   parameters, with `png`/base64 fields and anything over 200 characters
   elided).
+- **Disconnect.** A *Disconnect clients* button beside the Preferences
+  checkbox, and the same entry on the status-bar item's context menu, close
+  every connection at once and leave the listener up; a client that
+  reconnects is served again. A user who sees "1 client" and does not want
+  it has something to press without turning the endpoint off.
 
 ### 5.2 The wire
 
@@ -291,7 +296,10 @@ major it does not know.
 
 **Errors.** JSON-RPC's own four (`-32700` parse, `-32600` invalid request,
 `-32601` unknown method, `-32602` invalid params, with `data.detail` naming
-the parameter) and the viewer's:
+the parameter) and the viewer's. **Every error carries `data.name`**, the
+name from the table below (`"ParseError"`, `"InvalidRequest"`,
+`"MethodNotFound"`, `"InvalidParams"` for the four), so a client and a model
+read a word, not a number; the Python `ViewerError` exposes it as `.name`.
 
 | code | name | meaning |
 |---|---|---|
@@ -305,15 +313,18 @@ the parameter) and the viewer's:
 | 1007 | `StaleContext` | the command named an `expectedRevision` and the state has moved on since (`data.revision` is the current one) |
 
 **Revision.** `viewer.state` and `view.get` carry `revision`, an integer
-the viewer increments on every change a client could care about: a slide
+the viewer increments on every change of the **viewing context**: a slide
 or scene opened or closed, `viewportChanged`, a Z/T change, a channel change,
-a results attach, detach or refresh, a layer change. `view.navigate` and
-`view.snapshot` take an optional `expectedRevision`; when it does not match,
-the command does nothing and answers `StaleContext`. This is how an agent
-that wants to show something only if the user has not moved on says so; an
-agent that does not care omits it (**author's call**: the November proposal
-makes the check mandatory; optional costs the same to build and keeps the
-simple client simple).
+a layer's visibility, a results attach or detach. Not on a results refresh
+or a layer-view change — those change what is drawn, not where the user is
+looking, and a stale check is about the user having moved on. `view.navigate`
+and `view.snapshot` take an optional `expectedRevision`; when it does not
+match, the command does nothing and answers `StaleContext`. This is how an
+agent that wants to show something only if the user has not moved on says
+so; an agent that does not care omits it (**author's call**: the November
+proposal makes the check mandatory; optional costs the same to build and
+keeps the simple client simple). The MCP server makes the check easy to ask
+for (§7.3).
 
 **Modal dialogs.** When `QApplication::activeModalWidget()` is non-null the
 server answers every command except `viewer.describe` and `viewer.state`
@@ -323,9 +334,17 @@ window the user cannot reach. The user answers the box; the client retries.
 ### 5.3 Commands, version 1
 
 All coordinates are level-0 pixels of the current scene, `x` right and `y`
-down, as everywhere in the viewer and in QuPath. Colours are `"#rrggbb"`.
-Indices are 0-based. A command that changes something returns the state it
-changed, so the client never needs a second round trip to see it.
+down, as everywhere in the viewer and in QuPath, origin at the upper-left
+edge of the scene. **Conventions, stated once and written into
+`docs/automation-protocol.md`:** a rectangle `{x, y, width, height}` is
+half-open, covering `[x, x + width)` by `[y, y + height)`; a pixel at
+integer `(column, row)` has its centre at `(column + 0.5, row + 0.5)`; a
+snapshot's `rect` is the slide rectangle its image spans edge to edge, so
+image pixel `(px, py)` has its centre at `(rect.x + (px + 0.5) / scale,
+rect.y + (py + 0.5) / scale)` — the `+ 0.5` is what keeps a model's pointed
+pixel from landing half a pixel off. Colours are `"#rrggbb"`. Indices are
+0-based. A command that changes something returns the state it changed, so
+the client never needs a second round trip to see it.
 
 | command | params | result |
 |---|---|---|
@@ -621,6 +640,15 @@ asked.
   catalog. `view.snapshot` returns an `ImageContent` plus the JSON without
   `png`; `slide.open` and `results.open` use a 120 s timeout, the rest
   30 s. A lost connection reconnects once per call.
+  **Manual navigation takes priority** (the November proposal's rule): the
+  navigate and snapshot tools get one extra boolean parameter,
+  `only_if_unmoved`, default false. The MCP server remembers the `revision`
+  of the last result it returned to the agent; with `only_if_unmoved` true
+  it passes that as `expectedRevision`, so an agent that comes back after a
+  long processor run to show its result does not yank a view the user has
+  since moved, and a `StaleContext` answer tells the agent to ask the user.
+  The tool descriptions say when to set it. The agent never has to track
+  the number itself.
 - `pyproject.toml` (`mcp>=1.2`, Python 3.10+, **no dependency on
   `slideio_processor`**: the viewer client stays installable anywhere the
   viewer runs, and the processor package, a C++ extension pinned to one
@@ -794,6 +822,12 @@ AU11-AU16 need a hand.
     the tools' schemas come from the catalog, not from Python signatures.
 15. `slideio_viewer` does not depend on `slideio_processor`; it is installed
     editable from the checkout, and its unit tests run in CI.
+16. Taken from the November proposal on the owner's instruction
+    (2026-12-28): the half-open rectangle and pixel-centre conventions,
+    a `name` on every error, a Disconnect action, and `only_if_unmoved` on
+    the MCP's navigate and snapshot tools. The revision counts viewing-context
+    changes only, so a results refresh does not make an agent's navigate
+    stale.
 
 ## 14. Decisions for the owner
 
