@@ -69,14 +69,14 @@ struct AnnotationPropertiesPanel::Impl
     /// The panel repopulates on annotationChanged, which ViewportWidget emits on
     /// EVERY mouse-move of a drag. The test is O(n^2) -- about a millisecond at
     /// a thousand vertices, but around 125 ms at five thousand -- so running it
-    /// per frame would make dragging a long trace unusable. Caching is safe
-    /// because self-intersection, area and perimeter are all
-    /// translation-invariant: moving a shape cannot change any of them.
+    /// per frame would make dragging a long trace unusable. A move cannot
+    /// change the answer, which is translation-invariant.
     ///
-    /// *** VERTEX EDITING MUST INVALIDATE THIS CACHE WHEN IT LANDS. ***
-    /// A stale "not self-intersecting" after a reshape would show an area that
-    /// disagrees with the shaded region, which is the single failure this whole
-    /// feature is designed to prevent.
+    /// A reshape can: a vertex edit, a brush or wand stroke, and the undo of
+    /// either. Its entry is dropped on annotationEditCompleted, when the gesture
+    /// ends, and not on each annotationGeometryChanged. During the gesture the
+    /// panel therefore works from the answer for the shape at the press; kept
+    /// any longer, it would show an area the measurements CSV withholds.
     std::map<std::string, bool> selfIntersectionById;
 
     /// True while repopulate() is writing into the widgets, so the signals that
@@ -236,6 +236,12 @@ void AnnotationPropertiesPanel::setAnnotationModel(app::AnnotationModel* model)
         // resize changes what this panel displays even though the list panel
         // can ignore the same signal.
         connect(m_impl->model, &app::AnnotationModel::annotationGeometryChanged, this, refresh);
+        // The last geometry change of a gesture was measured with the answer
+        // from its start, and nothing else follows it, so this one repopulates.
+        connect(m_impl->model, &app::AnnotationModel::annotationEditCompleted, this, [this](const std::string& id) {
+            m_impl->selfIntersectionById.erase(id);
+            repopulate();
+        });
         // These two mean the contents are being replaced wholesale, so every
         // cached measurement answers for an annotation that may no longer
         // exist -- and ids are not unique across slides.
@@ -315,8 +321,8 @@ void AnnotationPropertiesPanel::updateMeasurements(const core::Annotation& annot
     const auto units = calibrated ? core::MeasurementUnits::Physical : core::MeasurementUnits::Pixels;
 
     // Ask the expensive question only when the answer is not already known.
-    // Everything measured here is translation-invariant, so an entry stays
-    // right for as long as the outline itself is unchanged.
+    // An entry is right until a gesture reshapes the outline, and is dropped
+    // when that gesture ends.
     const auto cached = m_impl->selfIntersectionById.find(annotation.id());
     const core::ShapeMetrics metrics =
         cached == m_impl->selfIntersectionById.end()

@@ -229,10 +229,12 @@ public:
     /// The brush diameter in screen pixels, clamped to its range. The next
     /// stroke uses it.
     void setBrushDiameterPx(int diameterPx);
+    [[nodiscard]] int brushDiameterPx() const;
 
     /// The wand's colour tolerance, clamped to its range. The next stroke
     /// uses it.
     void setWandTolerance(int tolerance);
+    [[nodiscard]] int wandTolerance() const;
 
     /// True while a tool drag, a move drag, a region stroke or a pending trace with the button
     /// held is in progress. Undo and redo are refused during one: the widget
@@ -440,7 +442,14 @@ private:
     /// Release, focus loss, a tool change and a slide close all end here. An
     /// edit has already been written to the model stamp by stamp, so a route
     /// that forgets to call this leaves a change with no undo step.
+    ///
+    /// Drops a wand sample not yet served; finishRegionStroke() does not.
     void commitRegionStroke();
+
+    /// commitRegionStroke(), after serving the sample of a wand click that is
+    /// already released: that click is complete, and only its frame is missing.
+    /// It renders that frame, so the slide must still be open.
+    void finishRegionStroke();
 
     /// Ends the live stroke and drops what it made: Escape. An edited shape
     /// goes back to how it was at the press. Safe to call with no stroke live.
@@ -450,13 +459,17 @@ private:
     /// repaints it when that changes what it shows.
     void setBrushModifiers(Qt::KeyboardModifiers modifiers);
 
+    /// Processing results, annotations, previews and the brush circle, over
+    /// whatever this frame has drawn. Only paintGL may call this.
+    void paintOverlay();
+
     /// The brush circle under the pointer. `painter` works in screen pixels.
     void paintBrushCursor(QPainter& painter);
 
     /// Records one completed geometry edit: the annotation as it was, against
-    /// what it is now. One per gesture, never one per mouse-move -- a single
-    /// nudge would otherwise bury fifty steps of history and Ctrl+Z would
-    /// appear not to work.
+    /// what it is now, and tells the model the gesture is over. One per
+    /// gesture, never one per mouse-move -- a single nudge would otherwise bury
+    /// fifty steps of history and Ctrl+Z would appear not to work.
     ///
     /// Unlike pushMoveCommand this does NOT consult ui::moveEdit, which decides
     /// "did anything change" by comparing bounding boxes: exact for a

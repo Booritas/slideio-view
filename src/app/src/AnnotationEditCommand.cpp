@@ -71,6 +71,9 @@ void AnnotationEditCommand::apply(const std::optional<core::Annotation>& state)
         // region paint over a focus inside it and steal clicks in the overlap.
         // kNotFound clamps to the end, which is where insert() would have put it.
         m_model.insertAt(m_index, *state);
+        // The same id may now carry a different outline. Ahead of the selection,
+        // which is what makes the properties panel measure it.
+        m_model.noteEditCompleted(m_id);
         // Selection follows the operation, so the user can see what changed even
         // when the annotation is outside the current view. Refused by the model
         // if the insert above was dropped, which leaves the previous selection

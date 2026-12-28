@@ -3,6 +3,8 @@
 #include "slideio/viewer/app/AnnotationEditCommand.h"
 #include "slideio/viewer/app/AnnotationModel.h"
 
+#include <QObject>
+
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -64,6 +66,32 @@ TEST_CASE("redoing a create restores it under the same id", "[app][AnnotationEdi
 
     REQUIRE(model.annotations().size() == 1);
     REQUIRE(model.annotations().front().id() == id);
+}
+
+TEST_CASE("undo and redo of an edit report it completed before selecting it", "[app][AnnotationEditCommand]")
+{
+    // Selecting is what makes the properties panel measure the shape, so what
+    // it remembers about the old outline has to be gone by then.
+    app::AnnotationModel model;
+    const std::string id = model.add(rect(0.0, 0.0, 10.0, 10.0));
+    const core::Annotation before = *model.find(id);
+    REQUIRE(model.setGeometry(id, rect(0.0, 0.0, 20.0, 20.0)));
+    auto command = app::AnnotationEditCommand::create(model, id, before, *model.find(id), "Edit Points");
+    model.setSelected(id);
+
+    std::vector<std::string> events;
+    QObject::connect(&model, &app::AnnotationModel::annotationEditCompleted,
+                     [&events](const std::string& seen) { events.push_back("completed " + seen); });
+    QObject::connect(&model, &app::AnnotationModel::selectionChanged,
+                     [&events](const std::string& seen) { events.push_back("selected " + seen); });
+    const std::vector<std::string> expected{"selected ", "completed " + id, "selected " + id};
+
+    command->undo();
+    REQUIRE(events == expected);
+
+    events.clear();
+    command->execute();
+    REQUIRE(events == expected);
 }
 
 TEST_CASE("a create survives several undo/redo cycles without drifting",

@@ -2448,11 +2448,16 @@ bool MainWindow::Impl::openPreferences()
     for (const std::string& category : categoryStore->categories()) {
         currentCategories.append(QString::fromStdString(category));
     }
-    // This instance's copy, not the shared store, which another instance may
-    // have changed since (spec §5.1).
+    // This instance's own values, not the shared store, which another instance
+    // may have changed since (spec §5.1): the workspace folder and the cache
+    // settings from their copies here, the brush and the wand from the viewport,
+    // which holds what they work with now. Only the user name and the categories
+    // are read from the store.
+    const int brushDiameterPx = viewportWidget->brushDiameterPx();
+    const int wandTolerance = viewportWidget->wandTolerance();
     PreferencesDialog dialog(annotationSettings->workspaceDirectory(),
                              annotationSettings->userName(), currentCategories, builtLevelCacheSettings,
-                             annotationSettings->brushDiameterPx(), annotationSettings->wandTolerance(), owner);
+                             brushDiameterPx, wandTolerance, owner);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -2471,10 +2476,15 @@ bool MainWindow::Impl::openPreferences()
     annotationSettings->setUserName(dialog.userName());
     annotations->setDefaultAuthor(annotationSettings->userName().toStdString());
 
-    annotationSettings->setBrushDiameterPx(dialog.brushDiameterPx());
-    annotationSettings->setWandTolerance(dialog.wandTolerance());
-    viewportWidget->setBrushDiameterPx(annotationSettings->brushDiameterPx());
-    viewportWidget->setWandTolerance(annotationSettings->wandTolerance());
+    // Only what was edited, for the same reason as the cache settings below.
+    if (dialog.brushDiameterPx() != brushDiameterPx) {
+        annotationSettings->setBrushDiameterPx(dialog.brushDiameterPx());
+        viewportWidget->setBrushDiameterPx(dialog.brushDiameterPx());
+    }
+    if (dialog.wandTolerance() != wandTolerance) {
+        annotationSettings->setWandTolerance(dialog.wandTolerance());
+        viewportWidget->setWandTolerance(dialog.wandTolerance());
+    }
 
     // Before the workspace switch below, which can return early.
     // Written only when edited: the store is shared, and this instance's copy

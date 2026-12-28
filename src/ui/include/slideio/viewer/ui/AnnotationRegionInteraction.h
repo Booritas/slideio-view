@@ -25,7 +25,8 @@ constexpr int kDefaultBrushDiameterPx = 40;
 constexpr int kBrushDiameterMinPx = 4;
 constexpr int kBrushDiameterMaxPx = 400;
 
-/// Largest difference from the seed colour, per channel, the wand accepts.
+/// Largest distance from the seed colour the wand accepts: Euclidean, over R, G
+/// and B together, so it reaches about 442.
 constexpr int kDefaultWandTolerance = 25;
 constexpr int kWandToleranceMin = 1;
 constexpr int kWandToleranceMax = 120;
@@ -90,10 +91,10 @@ struct StrokeTargetDecision
 
 /// What the status bar says about a stamp the region arithmetic refused. Empty
 /// for None and for NoChange, which are silent: a stamp that never touched the
-/// shape refused the user nothing. A split has two wordings, because adding
-/// with Shift from outside the shape is refused as a split too and nothing is
-/// being erased there.
-[[nodiscard]] QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract);
+/// shape refused the user nothing. A split has three wordings: adding with
+/// Shift from outside the shape is refused as a split too, and nothing is being
+/// erased there; and a new shape has no selected one to speak of.
+[[nodiscard]] QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract, StrokeTarget target);
 
 /// Brush radius in slide units. 0 for a non-positive scale rather than
 /// dividing by it.
