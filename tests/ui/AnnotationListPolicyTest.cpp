@@ -748,6 +748,20 @@ TEST_CASE("categoryTally does not count text annotations", "[ui][CategoryTally]"
     CHECK(sum == 3);
 }
 
+TEST_CASE("categoryTally counts a region once, whatever its holes", "[ui][CategoryTally]")
+{
+    core::Annotation region("r", core::RegionGeometry{{{0, 0}, {10, 0}, {10, 10}, {0, 10}},
+                                                      {{{1, 1}, {2, 1}, {2, 2}}, {{5, 5}, {6, 5}, {6, 6}}}});
+    core::AnnotationProperties properties = region.properties();
+    properties.classification = "Tumor";
+    region.setProperties(properties);
+
+    const auto rows = ui::categoryTally({markerWith("a", "Tumor"), region}, {"Tumor"});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].category == "Tumor");
+    CHECK(rows[0].count == 2);
+}
+
 TEST_CASE("categoryTally does not count rulers or angles", "[ui][CategoryTally]")
 {
     // A measurement of a tumour is not a second tumour.

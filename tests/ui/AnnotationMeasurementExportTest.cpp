@@ -205,6 +205,21 @@ TEST_CASE("a self-intersecting polygon has no area and says why", "[ui][Annotati
     CHECK_FALSE(cell(rows, 0, "perimeter_um").empty());
 }
 
+TEST_CASE("a region's row has its area less the hole and the perimeter of both edges",
+          "[ui][AnnotationMeasurementExport]")
+{
+    const core::RegionGeometry holed{{{0, 0}, {10, 0}, {10, 10}, {0, 10}}, {{{4, 4}, {6, 4}, {6, 6}, {4, 6}}}};
+    const std::vector<Row> rows = exportRows({shape("r", holed)});
+    REQUIRE(rows.size() == 2);
+    CHECK(cell(rows, 0, "type") == "region");
+    CHECK(cell(rows, 0, "area_px2") == "96");
+    CHECK(cell(rows, 0, "perimeter_px") == "48");
+    CHECK(cell(rows, 0, "area_um2") == "6");
+    CHECK(cell(rows, 0, "perimeter_um") == "12");
+    CHECK(cell(rows, 0, "length_px").empty());
+    CHECK(cell(rows, 0, "area_note").empty());
+}
+
 TEST_CASE("open shapes have a length and no area or perimeter", "[ui][AnnotationMeasurementExport]")
 {
     const std::vector<Row> rows = exportRows(
