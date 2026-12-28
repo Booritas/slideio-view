@@ -90,7 +90,8 @@ TEST_CASE("thirdPartyComponents attributes every redistributed library", "[ui][A
     const QString text = formatThirdPartyNotices(components);
 
     for (const QString& name : {QStringLiteral("Qt"), QStringLiteral("SlideIO"),
-                                QStringLiteral("spdlog"), QStringLiteral("nlohmann/json")}) {
+                                QStringLiteral("spdlog"), QStringLiteral("nlohmann/json"),
+                                QStringLiteral("Clipper2")}) {
         INFO(name.toStdString());
         REQUIRE(text.contains(name));
     }

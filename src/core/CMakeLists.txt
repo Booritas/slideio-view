@@ -48,8 +48,8 @@ target_compile_features(slideio-viewer-core PUBLIC cxx_std_17)
 
 # PRIVATE: nlohmann appears in no core public header, so core keeps its
 # "links nothing" shape from every consumer's point of view, and still links
-# no Qt.
-target_link_libraries(slideio-viewer-core PRIVATE nlohmann_json::nlohmann_json)
+# no Qt. The same for Clipper2: it is included only by AnnotationRegion.cpp.
+target_link_libraries(slideio-viewer-core PRIVATE nlohmann_json::nlohmann_json clipper2::clipper2)
 
 # No fused multiply-add. Clang contracts `a + t * b` into one FMA by default on
 # arm64, skipping the rounding of the product: a point lying exactly on a

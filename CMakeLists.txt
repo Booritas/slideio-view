@@ -44,6 +44,7 @@ find_package(SlideIO REQUIRED)
 # Conan-provided dependencies
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets OpenGLWidgets)
 find_package(nlohmann_json REQUIRED)
+find_package(clipper2 REQUIRED)
 find_package(spdlog REQUIRED)
 
 # slideio-processor's data library (store, objects, reports), read by infra to

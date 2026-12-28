@@ -15,6 +15,7 @@ class SlideioViewerConan(ConanFile):
     def requirements(self):
         self.requires("qt/6.7.3")
         self.requires("nlohmann_json/3.11.3")
+        self.requires("clipper2/1.5.3")
         self.requires("spdlog/1.15.0")
         self.requires("catch2/3.14.0")
         # slideio-processor-data (extern/slideio-processor, added with
@@ -40,6 +41,8 @@ class SlideioViewerConan(ConanFile):
         # freetype/2.13.2's 2026-10-26 recipe revision requires brotli>=1.1.1,
         # so a resolve without a warm Conan cache fails with a version conflict.
         self.options["qt/*"].with_brotli = False
+        # The Z-coordinate variant of Clipper2 is unused and doubles its build.
+        self.options["clipper2/*"].usingz = "OFF"
         # slideio-processor's store: an R*Tree spatial index, and rasters written
         # with None, LZW or Deflate only, so libtiff needs zlib and no other codec.
         # The same options as extern/slideio-processor/conanfile.py.

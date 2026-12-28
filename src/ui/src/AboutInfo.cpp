@@ -108,6 +108,8 @@ QList<ThirdPartyComponent> thirdPartyComponents(const AboutInfo& info)
          QStringLiteral("https://github.com/gabime/spdlog")},
         {QStringLiteral("nlohmann/json"), orUnknown(info.jsonVersion), QStringLiteral("MIT"),
          QStringLiteral("https://github.com/nlohmann/json")},
+        {QStringLiteral("Clipper2"), QString(), QStringLiteral("Boost Software License 1.0"),
+         QStringLiteral("https://github.com/AngusJohnson/Clipper2")},
 
         // Linked into SlideIO. The list follows the find_package calls of the
         // extern/slideio build; a library added there belongs here too.
