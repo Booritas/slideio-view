@@ -27,8 +27,9 @@ with connect() as viewer:                      # the only running viewer
 
 - With several viewers running, pass `connect(instance=<pid>)`;
   `list_instances()` lists them.
-- `connect(launch=True, executable="path/to/slideio-viewer")` always starts a
-  new viewer. It stays open when the client closes.
+- `connect(launch=True, executable="path/to/slideio-viewer")` starts a viewer
+  when none is running, and otherwise connects to the running one. A viewer it
+  starts stays open when the client closes.
 - `viewer.catalog` lists every command with its parameters.
 - A lost connection raises `ConnectionError`, a missing reply `TimeoutError`.
   In both cases the command may still have run.

@@ -19,6 +19,10 @@ PROTOCOL_VERSION = 1
 
 _LAUNCH_POLL_SECONDS = 0.1
 
+# Viewers this process started. On POSIX one that has ended stays a zombie, which
+# looks alive, until its Popen object is polled.
+_launched: list[subprocess.Popen[bytes]] = []
+
 _ERROR_NAMES = {
     -32700: "ParseError",
     -32600: "InvalidRequest",
@@ -39,7 +43,8 @@ class ViewerError(Exception):
     """An error the viewer answered with, or a viewer that could not be chosen.
 
     ``code`` is 0 for the errors this package raises itself: ``NoViewer``,
-    ``AmbiguousViewer``, ``ProtocolVersion`` and ``LaunchFailed``.
+    ``AmbiguousViewer``, ``ProtocolVersion``, ``LaunchFailed`` and
+    ``MalformedReply``.
     """
 
     def __init__(self, code: int, name: str, message: str, data: dict[str, Any] | None = None) -> None:
@@ -124,7 +129,7 @@ def _read_instance(path: Path) -> Instance | None:
             started_at=str(record.get("startedAt", "")),
             path=path,
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, OverflowError, KeyError, TypeError):
         return None  # gone since the listing, or not an instance file
     return instance if instance.server_name else None
 
@@ -134,6 +139,7 @@ def list_instances(directory: Path | None = None) -> list[Instance]:
 
     Files that cannot be read and files of processes that have ended are skipped.
     """
+    _launched[:] = [process for process in _launched if process.poll() is None]
     found = (_read_instance(path) for path in (directory or instance_directory()).glob("*.json"))
     return sorted((i for i in found if i is not None and process_is_alive(i.pid)), key=lambda i: i.pid)
 
@@ -155,10 +161,11 @@ class ViewerClient:
     def call(self, method: str, *, timeout: float | None = None, **params: Any) -> Any:
         """Run one viewer command and return its result.
 
-        Raises ``ViewerError`` when the viewer answers with an error,
-        ``TimeoutError`` when it does not answer in time and ``ConnectionError``
-        when the connection is lost. After either of the last two the command
-        may still have run.
+        Raises ``ViewerError`` when the viewer answers with an error, or named
+        ``MalformedReply`` when it answers with something that is not a JSON-RPC
+        message; ``TimeoutError`` when it does not answer in time; and
+        ``ConnectionError`` when the connection is lost. After a malformed reply,
+        a timeout or a lost connection the command may still have run.
         """
         request_id = next(self._ids)
         request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
@@ -203,18 +210,30 @@ class ViewerClient:
 
     def _await_reply(self, request_id: int, deadline: float) -> dict[str, Any]:
         while request_id not in self._parked:
-            reply = json.loads(self._transport.read_line(deadline - time.monotonic()))
+            reply = _parse_reply(self._transport.read_line(deadline - time.monotonic()))
             reply_id = reply.get("id")
-            if reply_id is None:
+            if reply_id is None and "error" in reply:
                 return reply  # the viewer could not read the request's id, and only this call is waiting
-            if reply_id >= request_id:  # a lower id answers a call that has given up
+            if isinstance(reply_id, int) and reply_id >= request_id:  # a lower id answers a call that has given up
                 self._parked[reply_id] = reply
         return self._parked.pop(request_id)
 
 
+def _parse_reply(line: bytes) -> dict[str, Any]:
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict) or not isinstance(reply.get("error", {}), dict):
+        raise ViewerError(code=0, name="MalformedReply", message=f"not a JSON-RPC message: {line[:80]!r}")
+    return reply
+
+
 def _viewer_error(error: dict[str, Any]) -> ViewerError:
     code = error.get("code", 0)
-    data = error.get("data") or {}
+    data = error.get("data")
+    if not isinstance(data, dict):
+        data = {}
     name = data.get("name") or _ERROR_NAMES.get(code, "Error")
     return ViewerError(code=code, name=name, message=error.get("message", ""), data=data)
 
@@ -229,21 +248,20 @@ def connect(
 ) -> ViewerClient:
     """Connect to a running viewer, or start one.
 
-    Without arguments the only running viewer is used; with several,
-    ``instance`` is the process id of the one to use. ``launch`` always starts
-    a new viewer from ``executable`` (``slideio-viewer`` on the PATH by default)
-    and waits up to ``timeout`` seconds for it.
+    The only running viewer is used; with several, ``instance`` is the process
+    id of the one to use. When none is running and no ``instance`` is named,
+    ``launch`` starts one from ``executable`` (``slideio-viewer`` on the PATH by
+    default) and waits up to ``timeout`` seconds for it.
 
     Raises ``ViewerError`` named ``NoViewer``, ``AmbiguousViewer``,
     ``LaunchFailed`` or ``ProtocolVersion``, and ``ConnectionError`` when the
     chosen viewer does not accept the connection.
     """
-    if launch:
-        if instance is not None:
-            raise ValueError("give either instance or launch, not both")
+    instances = list_instances(directory)
+    if launch and instance is None and not instances:
         chosen = _launch(executable or "slideio-viewer", timeout, directory)
     else:
-        chosen = _choose(instance, list_instances(directory))
+        chosen = _choose(instance, instances)
     if chosen.protocol_version != PROTOCOL_VERSION:
         raise ViewerError(
             code=0,
@@ -274,10 +292,29 @@ def _choose(pid: int | None, instances: list[Instance]) -> Instance:
     return instances[0]
 
 
+def _resolve_executable(executable: str) -> str | None:
+    """What to start for ``executable``, or ``None`` when the PATH does not hold it.
+
+    A bare name is only ever looked up on the PATH. Windows would search the
+    current directory first, so a file planted there could run instead.
+    """
+    if os.path.dirname(executable):
+        return os.path.abspath(executable)  # Windows does not start a relative path with forward slashes
+    if os.name != "nt":
+        return executable
+    name = executable if executable.lower().endswith(".exe") else executable + ".exe"
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(folder, name)
+        if os.path.isabs(folder) and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def _launch(executable: str, timeout: float, directory: Path | None) -> Instance:
     known = {i.pid for i in list_instances(directory)}
-    # Windows does not start a relative path written with forward slashes.
-    command = os.path.abspath(executable) if os.path.isfile(executable) else executable
+    command = _resolve_executable(executable)
+    if command is None:
+        raise ViewerError(code=0, name="LaunchFailed", message=f"{executable} is not on the PATH")
     try:
         # Detached from our streams: an MCP server's stdout is its protocol channel.
         process = subprocess.Popen(
@@ -289,21 +326,27 @@ def _launch(executable: str, timeout: float, directory: Path | None) -> Instance
         )
     except OSError as error:
         raise ViewerError(code=0, name="LaunchFailed", message=f"cannot start {executable}: {error}") from error
+    _launched.append(process)
     deadline = time.monotonic() + timeout
     while True:
+        exit_code = process.poll()
+        expired = time.monotonic() >= deadline
         started = [i for i in list_instances(directory) if i.pid not in known]
-        if started:
-            # Another viewer may have started meanwhile. Ours is absent only behind a launcher script.
-            return next((i for i in started if i.pid == process.pid), started[0])
-        if process.poll():
-            raise ViewerError(
-                code=0, name="LaunchFailed", message=f"{executable} exited with code {process.returncode}"
+        for candidate in started:
+            if candidate.pid == process.pid:
+                return candidate
+        # Another new viewer is ours only when we started a launcher script, which has then ended.
+        if started and (exit_code == 0 or expired):
+            return started[0]
+        if exit_code:
+            raise ViewerError(code=0, name="LaunchFailed", message=f"{executable} exited with code {exit_code}")
+        if expired:
+            reason = (
+                "local automation clients may be disabled in its preferences"
+                if exit_code is None
+                else f"it exited with code {exit_code}"
             )
-        if time.monotonic() >= deadline:
             raise ViewerError(
-                code=0,
-                name="LaunchFailed",
-                message=f"{executable} accepted no clients within {timeout:g} s; "
-                "local automation clients may be disabled in its preferences",
+                code=0, name="LaunchFailed", message=f"{executable} accepted no clients within {timeout:g} s; {reason}"
             )
         time.sleep(_LAUNCH_POLL_SECONDS)
