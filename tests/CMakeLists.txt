@@ -24,6 +24,7 @@ add_executable(slideio-viewer-core-tests
     core/AnnotationMergeTest.cpp
     core/VertexEditingTest.cpp
     core/AnnotationRegionTest.cpp
+    core/AnnotationWandTest.cpp
     core/BoxResizeTest.cpp
     core/AnnotationDecorationTest.cpp
     core/AnnotationCategoriesTest.cpp
