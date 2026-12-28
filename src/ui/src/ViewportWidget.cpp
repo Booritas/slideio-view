@@ -6088,25 +6088,29 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
         }
         const std::string& selectedId = m_impl->annotations->selectedId();
         const bool pressInsideSelected = !pressHitId.empty() && pressHitId == selectedId;
-        const StrokeTargetDecision decision =
-            regionStrokeTarget(m_impl->annotations->find(selectedId), pressInsideSelected, lockRefusal(selectedId),
-                               event->modifiers());
-        if (decision.target == StrokeTarget::Refused) {
+        const QString locked = lockRefusal(selectedId);
+        const StrokeTargetDecision decision = regionStrokeTarget(
+            m_impl->annotations->find(selectedId), pressInsideSelected, locked, event->modifiers());
+        const bool refusedByLock =
+            decision.target == StrokeTarget::Refused && !locked.isEmpty() && decision.refusal == locked;
+        if (decision.target == StrokeTarget::Refused && !refusedByLock) {
             emit annotationEditBlocked(decision.refusal);
             event->accept();
             return;
         }
         // The active layer matters only to a shape that will land on it; the
-        // selected shape's own layer was asked above. A refused press starts
-        // nothing, as every other refused brush press does.
-        const QString refusal = decision.target == StrokeTarget::NewShape ? activeLayerRefusal() : QString();
+        // selected shape's own layer was asked above. Refused by either layer,
+        // the press pans, as a refused drawing press and a refused move do.
+        const QString refusal = refusedByLock                                ? locked
+                                : decision.target == StrokeTarget::NewShape ? activeLayerRefusal()
+                                                                             : QString();
         if (refusal.isEmpty()) {
             beginRegionStroke(event, decision.target);
-        } else {
-            emit annotationEditBlocked(refusal);
+            event->accept();
+            return;
         }
-        event->accept();
-        return;
+        emit annotationEditBlocked(refusal);
+        owner = DragOwner::Pan;
     }
 
     if (owner == DragOwner::Pan) {
