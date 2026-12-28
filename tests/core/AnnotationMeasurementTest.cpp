@@ -702,6 +702,19 @@ TEST_CASE("a hole leaving the outer ring through its own vertices withholds the 
     }
 }
 
+TEST_CASE("a hole covering a notch of the outer ring withholds the area", "[core][AnnotationMeasurement][Region]")
+{
+    // The hole's top edge passes the notch exactly through (7, 5) and (3, 5),
+    // so nothing crosses properly and no hole vertex is outside.
+    const core::RegionGeometry region{
+        {{0.0, 0.0}, {10.0, 0.0}, {10.0, 10.0}, {6.0, 10.0}, {7.0, 5.0},
+         {5.0, 3.0}, {3.0, 5.0}, {4.0, 10.0}, {0.0, 10.0}},
+        {{{1.0, 1.0}, {9.0, 1.0}, {9.0, 5.0}, {1.0, 5.0}}}};
+    const core::ShapeMetrics metrics = core::measure(region, core::PixelSize{});
+    CHECK_FALSE(metrics.area.has_value());
+    CHECK(metrics.selfIntersecting);
+}
+
 TEST_CASE("a hole outside the outer ring withholds the area", "[core][AnnotationMeasurement][Region]")
 {
     const core::ShapeMetrics metrics = core::measure(holedBy({square(20.0, 20.0, 2.0)}), core::PixelSize{});

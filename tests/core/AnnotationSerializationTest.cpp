@@ -1390,6 +1390,26 @@ TEST_CASE("a region with no holes refuses to serialize and to parse", "[core][An
     CHECK(result.message.find("a region without holes is a polygon") != std::string::npos);
 }
 
+TEST_CASE("a region whose holes are missing or not an array is refused", "[core][AnnotationSerialization][Region]")
+{
+    const std::string head = std::string(R"({"type":"region","outer":)") + kOuterJson;
+    for (const std::string& tail : {std::string("}"), std::string(R"(,"holes":7})")}) {
+        const ParseResult result = parseAnnotationDocument(documentWithGeometry(head + tail));
+        CHECK(result.error != ParseError::None);
+        CHECK(result.message.find("geometry.holes is not an array") != std::string::npos);
+    }
+}
+
+TEST_CASE("a hole with a point that is not finite is refused on read", "[core][AnnotationSerialization][Region]")
+{
+    // JSON has no NaN; null is what one is written as.
+    const ParseResult result = parseAnnotationDocument(
+        documentWithGeometry(std::string(R"({"type":"region","outer":)") + kOuterJson
+                             + R"(,"holes":[[{"x":4,"y":4},{"x":null,"y":4},{"x":5,"y":5}]]})"));
+    CHECK(result.error != ParseError::None);
+    CHECK(result.message.find("geometry.holes[0] contains something that is not a finite point") != std::string::npos);
+}
+
 TEST_CASE("a region with a short outer ring or a non-finite point is refused",
           "[core][AnnotationSerialization][Region]")
 {

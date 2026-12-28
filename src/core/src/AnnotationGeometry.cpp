@@ -662,6 +662,12 @@ bool ringsNested(const Ring& outer, const std::vector<Ring>& holes)
         if (inOuter.anyOutside || !inOuter.anyVertexInside) {
             return false;
         }
+        const bool coversOuterVertex = std::any_of(
+            outer.begin(), outer.end(),
+            [&](const PointF& vertex) { return sideOf(holes[i], vertex) == RingSide::Inside; });
+        if (coversOuterVertex) {
+            return false;
+        }
         for (std::size_t j = 0; j < holes.size(); ++j) {
             if (j != i && sidesOf(holes[i], holes[j]).anyInside) {
                 return false;

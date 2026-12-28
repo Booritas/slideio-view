@@ -117,21 +117,33 @@ Outline scaledOutline(const Outline& shape, PixelSize pixelSize)
     return scaled;
 }
 
-/// Strict straddle on both sides: ab and cd pass through one another.
-bool segmentsCrossProperly(PointF a, PointF b, PointF c, PointF d)
+/// Which side of the other segment's line each end of ab and of cd lies on, as
+/// the sign of a cross product; zero is on the line. Computed once per pair,
+/// because every test below reads them and the pairs are O(n^2).
+struct SegmentSides
 {
-    const double d1 = cross(c, d, a);
-    const double d2 = cross(c, d, b);
-    const double d3 = cross(a, b, c);
-    const double d4 = cross(a, b, d);
-    return ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
-        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
+    double a = 0.0;
+    double b = 0.0;
+    double c = 0.0;
+    double d = 0.0;
+};
+
+SegmentSides segmentSides(PointF a, PointF b, PointF c, PointF d)
+{
+    return SegmentSides{cross(c, d, a), cross(c, d, b), cross(a, b, c), cross(a, b, d)};
+}
+
+/// Strict straddle on both sides: ab and cd pass through one another.
+bool crossProperly(const SegmentSides& sides)
+{
+    return ((sides.a > 0.0 && sides.b < 0.0) || (sides.a < 0.0 && sides.b > 0.0))
+        && ((sides.c > 0.0 && sides.d < 0.0) || (sides.c < 0.0 && sides.d > 0.0));
 }
 
 /// True when ab and cd lie on one line and share more than a point of it.
-bool segmentsOverlap(PointF a, PointF b, PointF c, PointF d)
+bool overlapAlongLine(const SegmentSides& sides, PointF a, PointF b, PointF c, PointF d)
 {
-    if (cross(a, b, c) != 0.0 || cross(a, b, d) != 0.0) {
+    if (sides.c != 0.0 || sides.d != 0.0) {
         return false;
     }
     const double sharedX = std::min(std::max(a.x, b.x), std::max(c.x, d.x))
@@ -146,26 +158,23 @@ bool segmentsOverlap(PointF a, PointF b, PointF c, PointF d)
 /// must exclude adjacent pairs themselves.
 bool segmentsIntersect(PointF a, PointF b, PointF c, PointF d)
 {
-    if (segmentsCrossProperly(a, b, c, d)) {
+    const SegmentSides sides = segmentSides(a, b, c, d);
+    if (crossProperly(sides)) {
         return true;
     }
-    const double d1 = cross(c, d, a);
-    const double d2 = cross(c, d, b);
-    const double d3 = cross(a, b, c);
-    const double d4 = cross(a, b, d);
 
     // Collinear touching or overlap. This is the case that makes a trace
     // doubling back along itself count as self-intersecting.
-    if (d1 == 0.0 && withinSpan(c, d, a)) {
+    if (sides.a == 0.0 && withinSpan(c, d, a)) {
         return true;
     }
-    if (d2 == 0.0 && withinSpan(c, d, b)) {
+    if (sides.b == 0.0 && withinSpan(c, d, b)) {
         return true;
     }
-    if (d3 == 0.0 && withinSpan(a, b, c)) {
+    if (sides.c == 0.0 && withinSpan(a, b, c)) {
         return true;
     }
-    if (d4 == 0.0 && withinSpan(a, b, d)) {
+    if (sides.d == 0.0 && withinSpan(a, b, d)) {
         return true;
     }
     return false;
@@ -214,7 +223,8 @@ bool ringsCross(const Ring& first, const Ring& second)
         for (std::size_t j = 0; j < second.size(); ++j) {
             const PointF c = second[j];
             const PointF d = second[(j + 1) % second.size()];
-            if (segmentsCrossProperly(a, b, c, d) || segmentsOverlap(a, b, c, d)) {
+            const SegmentSides sides = segmentSides(a, b, c, d);
+            if (crossProperly(sides) || overlapAlongLine(sides, a, b, c, d)) {
                 return true;
             }
         }
