@@ -331,3 +331,17 @@ def test_a_launched_viewer_that_crashed_is_not_listed(tmp_path, monkeypatch):
     while list_instances(tmp_path) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert list_instances(tmp_path) == []
+
+
+def test_a_closed_client_raises_connection_error_whatever_its_transport_would_raise():
+    class ClosedFile:
+        def write_line(self, data: bytes) -> None:
+            raise ValueError("I/O operation on closed file")
+
+        def close(self) -> None:
+            pass
+
+    client = ViewerClient(ClosedFile())
+    client.close()
+    with pytest.raises(ConnectionError):
+        client.call("view.get")

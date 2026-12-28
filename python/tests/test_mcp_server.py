@@ -5,6 +5,7 @@ import copy
 import json
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import anyio
 import pytest
@@ -12,7 +13,7 @@ from mcp import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
 from mcp.types import ImageContent, TextContent
 
-from slideio_viewer import ViewerClient, ViewerError, mcp_server
+from slideio_viewer import ViewerClient, ViewerError, client, mcp_server
 from slideio_viewer.mcp_server import ToolCallError, ViewerSession, build_tools, command_name, tool_name
 
 CATALOG = [
@@ -36,7 +37,7 @@ CATALOG = [
 
 
 class LostTransport:
-    """A connection that fails every read and counts the calls it was given."""
+    """A connection that fails every read, and once closed refuses writes as a closed file does."""
 
     def __init__(self, error: Exception) -> None:
         self.error = error
@@ -44,6 +45,8 @@ class LostTransport:
         self.closed = False
 
     def write_line(self, data: bytes) -> None:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
         self.written.append(data)
 
     def read_line(self, timeout: float) -> bytes:
@@ -64,6 +67,11 @@ def error(code: int, message: str, data: dict, request_id: int = 1) -> bytes:
 
 def no_reconnect() -> ViewerClient:
     raise AssertionError("must not reconnect")
+
+
+def write_instance(directory: Path, pid: int) -> None:
+    record = {"pid": pid, "serverName": f"viewer-{pid}", "protocolVersion": 1}
+    (directory / f"{pid}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def session_over(transport, reconnect=no_reconnect) -> ViewerSession:
@@ -107,6 +115,7 @@ def test_build_tools_makes_one_tool_per_command_without_touching_the_catalog():
     assert (added["type"], added["default"]) == ("boolean", False)
     assert snapshot.inputSchema["additionalProperties"] is False
     assert snapshot.description.startswith("Takes a picture.") and "only_if_unmoved" in snapshot.description
+    assert "longer waitMs" in snapshot.description
     assert CATALOG == before
 
 
@@ -136,6 +145,14 @@ def test_only_if_unmoved_sends_the_last_revision(fake, tool):
     call(session, tool, arguments)
     assert sent_params(fake) == {"z": 0, "expectedRevision": 5}
     assert arguments == {"only_if_unmoved": True, "z": 0}
+
+
+def test_an_explicit_expected_revision_is_kept(fake):
+    fake.replies.append(result({}))
+    session = session_over(fake)
+    session.last_revision = 5
+    call(session, "viewer_view_navigate", {"only_if_unmoved": True, "expectedRevision": 3})
+    assert sent_params(fake) == {"expectedRevision": 3}
 
 
 @pytest.mark.parametrize(("flag", "revision"), [(False, 5), (True, None)])
@@ -190,6 +207,7 @@ def test_only_an_integer_revision_is_remembered(fake, revision):
         ("viewer_view_get", {}, 30),
         ("viewer_view_snapshot", {}, 30),
         ("viewer_view_snapshot", {"waitMs": 60000}, 90),
+        ("viewer_view_snapshot", {"waitMs": 10**9}, 150),
     ],
 )
 def test_slow_commands_get_a_longer_timeout(tool, arguments, timeout):
@@ -214,6 +232,22 @@ def test_transport_failure_reconnects_and_retries_once(fake, failure):
     assert lost.closed
     assert (len(lost.written), len(fake.written)) == (1, 1)
     assert sent_params(lost) == sent_params(fake) == {"z": 1}
+
+
+def test_an_error_of_the_retried_call_says_it_may_have_run_before(fake):
+    fake.replies.append(error(1007, "changed", {"name": "StaleContext", "revision": 9}))
+    session = session_over(LostTransport(ConnectionError("gone")), lambda: ViewerClient(fake))
+    with pytest.raises(ToolCallError, match="^StaleContext: changed") as caught:
+        call(session, "viewer_view_navigate", {"expectedRevision": 8})
+    assert "retried after a lost connection" in str(caught.value)
+    assert "may already have run once" in str(caught.value)
+
+
+def test_a_first_time_error_does_not_mention_a_retry(fake):
+    fake.replies.append(error(1001, "A dialog is open", {"name": "Busy"}))
+    with pytest.raises(ToolCallError) as caught:
+        call(session_over(fake), "viewer_view_get")
+    assert "retried" not in str(caught.value)
 
 
 def test_a_second_transport_failure_is_reported_not_retried():
@@ -298,6 +332,44 @@ def test_serve_marks_a_viewer_error_as_an_error_result(fake, monkeypatch):
     assert len(busy.content) == 1 and busy.content[0].text.startswith("Busy: A dialog is open")
     assert not picture.isError
     assert [content.type for content in picture.content] == ["image", "text"]
+
+
+@pytest.mark.parametrize("arguments", [[], ["--instance", "101"], ["--launch", "--executable", "viewer.exe"]])
+@pytest.mark.parametrize("other_running", [True, False])
+def test_reconnect_never_leaves_the_first_viewer(tmp_path, monkeypatch, fake, arguments, other_running):
+    """The first viewer closes; the call must not reach another one or start one."""
+    opened = []
+
+    def open_transport(server_name):
+        opened.append(server_name)
+        return fake
+
+    def refuse_launch(*_):
+        raise AssertionError("must not launch a viewer")
+
+    async def serve(session, tools):
+        (tmp_path / "101.json").unlink()
+        if other_running:
+            write_instance(tmp_path, 202)
+        with pytest.raises(ToolCallError, match="^NoViewer: no viewer with pid 101"):
+            await session.call_tool("viewer_view_fit", {})
+
+    monkeypatch.setattr(client, "instance_directory", lambda: tmp_path)
+    monkeypatch.setattr(client, "process_is_alive", lambda pid: True)
+    monkeypatch.setattr(client, "open_transport", open_transport)
+    monkeypatch.setattr(client, "_launch", refuse_launch)
+    monkeypatch.setattr(mcp_server, "serve", serve)
+    write_instance(tmp_path, 101)
+    fake.replies.append(result({"commands": CATALOG}))
+
+    assert mcp_server.main(arguments) == 0
+    assert opened == ["viewer-101"]
+
+
+def test_executable_without_launch_is_refused(capsys):
+    with pytest.raises(SystemExit):
+        mcp_server.main(["--executable", "viewer.exe"])
+    assert "--launch" in capsys.readouterr().err
 
 
 def test_main_passes_its_arguments_to_connect_and_reports_failure_on_stderr(monkeypatch, capsys):
