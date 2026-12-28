@@ -7,7 +7,7 @@ name = "slideio-viewer"
 description = "Python client and MCP server for a running SlideIO Viewer"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.2"]
+dependencies = ["mcp>=1.2,<2"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
