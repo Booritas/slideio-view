@@ -25,6 +25,8 @@ with connect() as viewer:                      # the only running viewer
         print(error.name, error.message)       # e.g. NotFound
 ```
 
+- `class` is a Python keyword, so pass that parameter in a dictionary:
+  `viewer.call("results.set_class_color", **{"class": "Tumor", "color": "#2e7d32"})`.
 - With several viewers running, pass `connect(instance=<pid>)`;
   `list_instances()` lists them.
 - `connect(launch=True, executable="path/to/slideio-viewer")` starts a viewer
@@ -76,10 +78,11 @@ Start the viewer, then add this to the `mcpServers` of Claude Desktop
   is read when the server starts, so restart it after updating the viewer.
 - `viewer_view_navigate` and `viewer_view_snapshot` take `only_if_unmoved`, which
   leaves the view alone when the viewer's state has changed since the agent's
-  last result.
-- A lost connection or a missing reply is retried once on a new connection to
-  the same viewer, so a command may run twice. When that viewer has closed, the
-  tools answer `NoViewer`; restart the server to use another one.
+  last result. Changes made by the agent's own commands do not count.
+- A command is retried once, on a new connection to the same viewer, when the
+  connection is lost, so it may run twice. A missing reply is reported and not
+  retried. When that viewer has closed, the tools answer `NoViewer`; restart the
+  server to use another one.
 
 ## Tests
 
