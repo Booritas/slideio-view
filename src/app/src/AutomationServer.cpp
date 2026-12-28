@@ -10,6 +10,16 @@
 #include <utility>
 #include <variant>
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace slideio::viewer::app
 {
 
@@ -25,6 +35,62 @@ void closeAndDelete(QLocalSocket* socket)
     if (socket->state() == QLocalSocket::UnconnectedState) {
         socket->deleteLater();
     }
+}
+
+/// Why the client on `socket` must not be served, if it must not: it is not
+/// known to run on this computer. Access-control code; see AutomationServer.
+std::optional<QString> peerRefusal(const QLocalSocket& socket)
+{
+#ifdef Q_OS_WIN
+    const auto pipe = reinterpret_cast<HANDLE>(socket.socketDescriptor());
+    wchar_t computer[256] = {};
+    if (GetNamedPipeClientComputerNameW(pipe, computer, sizeof(computer)) != 0) {
+        return QStringLiteral("it came over the network, from %1").arg(QString::fromWCharArray(computer));
+    }
+    // The call fails with this one error for a local client. After any other
+    // failure nothing is known about the client, so it is refused as well.
+    const DWORD error = GetLastError();
+    if (error != ERROR_PIPE_LOCAL) {
+        return QStringLiteral("whether it is local could not be determined (error %1)").arg(error);
+    }
+#else
+    Q_UNUSED(socket); // a Unix domain socket has no remote clients
+#endif
+    return std::nullopt;
+}
+
+/// The path of the first key in `value` that `schema` does not name and forbids
+/// by `additionalProperties: false`, such as "channels[0].colour". Descends no
+/// deeper than the schema does.
+std::optional<QString> unknownParameter(const QJsonObject& schema, const QJsonValue& value, const QString& path)
+{
+    if (value.isObject()) {
+        const QJsonObject properties = schema.value(QLatin1String("properties")).toObject();
+        const bool closed = !schema.value(QLatin1String("additionalProperties")).toBool(true);
+        const QJsonObject object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            const QString key = path.isEmpty() ? it.key() : path + QLatin1Char('.') + it.key();
+            const auto property = properties.constFind(it.key());
+            if (property == properties.constEnd()) {
+                if (closed) {
+                    return key;
+                }
+                continue;
+            }
+            if (auto unknown = unknownParameter(property->toObject(), it.value(), key)) {
+                return unknown;
+            }
+        }
+    } else if (value.isArray()) {
+        const QJsonObject items = schema.value(QLatin1String("items")).toObject();
+        const QJsonArray array = value.toArray();
+        for (qsizetype i = 0; i < array.size(); ++i) {
+            if (auto unknown = unknownParameter(items, array.at(i), QStringLiteral("%1[%2]").arg(path).arg(i))) {
+                return unknown;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -177,6 +243,12 @@ void AutomationServer::disconnectClients()
 void AutomationServer::acceptConnections()
 {
     while (QLocalSocket* socket = m_server->nextPendingConnection()) {
+        if (const std::optional<QString> reason = peerRefusal(*socket)) {
+            socket->abort(); // at once: the deletion waits for the event loop
+            socket->deleteLater();
+            emit clientRefused(*reason);
+            continue;
+        }
         m_connections.push_back(Connection{socket, {}, false});
         connect(socket, &QLocalSocket::readyRead, this, [this, socket] { receive(socket); });
         // The drain drops the connection once the requests it left are handled.
@@ -273,14 +345,22 @@ void AutomationServer::dispatch(const jsonrpc::Request& request, Responder respo
                       {{QStringLiteral("detail"), request.method}});
         return;
     }
-    // A copy: the handler may register commands, its own name included.
+    // Copies: the handler may register commands, its own name included.
     const Handler handler = found->handler;
+    const QJsonObject schema = found->spec.paramsSchema;
 
     if (m_busyCheck && !m_busyExempt.contains(request.method)) {
         if (const std::optional<QString> reason = m_busyCheck()) {
             respond.error(jsonrpc::kBusy, QStringLiteral("The viewer is busy"), {{QStringLiteral("reason"), *reason}});
             return;
         }
+    }
+    // Refused rather than ignored: a misspelt parameter would otherwise be
+    // answered as a success that did not do what the client asked.
+    if (const std::optional<QString> unknown = unknownParameter(schema, request.params, QString())) {
+        respond.error(jsonrpc::kInvalidParams, QStringLiteral("Unknown parameter %1").arg(*unknown),
+                      {{QStringLiteral("detail"), *unknown}});
+        return;
     }
     try {
         handler(request.params, respond);
