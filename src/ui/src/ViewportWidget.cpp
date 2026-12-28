@@ -19,6 +19,7 @@
 #include "slideio/viewer/core/Annotation.h"
 #include "slideio/viewer/core/AnnotationDecoration.h"
 #include "slideio/viewer/core/AnnotationGeometry.h"
+#include "slideio/viewer/core/AnnotationRegion.h"
 #include "slideio/viewer/core/BoxResize.h"
 #include "slideio/viewer/core/BuiltLevels.h"
 #include "slideio/viewer/core/BuiltLevelCache.h"
@@ -44,6 +45,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QEnterEvent>
 #include <QFileInfo>
 #include <QFocusEvent>
 #include <QFontMetricsF>
@@ -1831,6 +1833,37 @@ struct ViewportWidget::Impl
     int brushDiameterPx = kDefaultBrushDiameterPx;
     int wandTolerance = kDefaultWandTolerance;
 
+    /// A brush or wand stroke, from its press to whatever ends it. A new shape
+    /// lives only in `working` until the commit; an edited one is written to
+    /// the model stamp by stamp, so `original` is what Escape restores and
+    /// what the undo step records as "before".
+    struct RegionStroke
+    {
+        bool active = false;
+        bool subtract = false;
+        StrokeTarget target = StrokeTarget::NewShape;
+        std::string editedId;
+        std::optional<core::Annotation> original;
+        core::PolygonGeometry working;
+        core::PointF lastSample;
+        /// Fixed at the press, so zooming mid-stroke does not change the brush
+        /// under the hand.
+        double radiusSlide = 0.0;
+        /// Whether a stamp has reached the model. A stroke whose every stamp
+        /// was refused must not touch it even to restore: that alone marks the
+        /// scene dirty and rewrites the file for nothing.
+        bool applied = false;
+        bool refusalReported = false;
+        bool edgeReported = false;
+        bool releasePending = false;
+    };
+    RegionStroke regionStroke;
+
+    /// Where the pointer last was, kept under every tool so that choosing the
+    /// Brush by its key shows the circle before the mouse moves.
+    QPointF brushCursorPos;
+    bool brushCursorVisible = false;
+
     core::PointF drawAnchorSlide;
     core::PointF drawCurrentSlide;
     // Read from the mouse events rather than queried globally, so the preview
@@ -2443,6 +2476,9 @@ ViewportWidget::ViewportWidget(app::AnnotationModel& model, QWidget* parent)
             m_impl->dragOwner = DragOwner::None;
             m_impl->dragButton = Qt::NoButton;
         }
+        if (m_impl->regionStroke.active && closed(layerOf(m_impl->regionStroke.editedId))) {
+            commitRegionStroke();
+        }
         if (const core::AnnotationLayer* layer = layerOf(m_impl->annotations->selectedId());
             layer != nullptr && !layer->visible) {
             m_impl->annotations->clearSelection();
@@ -2857,6 +2893,9 @@ void ViewportWidget::releaseSlide()
     // edit into the model while there is still something to flush it with.
     // The viewport's own open editor is such an edit.
     commitTextEditing();
+    // A stroke still under the button is another: it is kept, as typed words
+    // are, and only the flush below can save it.
+    commitRegionStroke();
     emit aboutToCloseSlide();
 
     // Before everything else, and specifically before resetAnnotationState() below:
@@ -2892,6 +2931,9 @@ void ViewportWidget::releaseSlide()
     }
 
     m_impl->slideOpen = false;
+    // Nothing paints the brush circle without a slide, so the Brush must stop
+    // hiding the system cursor.
+    updateCursor();
     m_impl->openTimeOverview = false;
     // Belongs to the slide that was showing; there is no slide now. A stale
     // identity would be worse than none: it would let a later caller believe
@@ -3147,6 +3189,7 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
     }
 
     m_impl->slideOpen = true;
+    updateCursor();
 
     // Reported after slideOpened below: its handlers enable the annotation tool
     // unconditionally, and the last emission has to be the one that wins.
@@ -3673,6 +3716,129 @@ void ViewportWidget::recordBoxResize()
     m_impl->boxResizeOriginal.reset();
 }
 
+void ViewportWidget::beginRegionStroke(QMouseEvent* event, StrokeTarget target)
+{
+    Impl::RegionStroke stroke;
+    stroke.active = true;
+    stroke.subtract = isSubtractModifier(event->modifiers());
+    stroke.target = target;
+    stroke.lastSample = m_impl->movePressSlide;
+    stroke.radiusSlide = brushRadiusSlide(m_impl->brushDiameterPx, m_impl->controller->viewport().scale());
+    if (target == StrokeTarget::EditSelected) {
+        stroke.editedId = m_impl->annotations->selectedId();
+        stroke.original = *m_impl->annotations->find(stroke.editedId);
+        stroke.working = std::get<core::PolygonGeometry>(stroke.original->geometry());
+    }
+    m_impl->regionStroke = std::move(stroke);
+
+    m_impl->dragOwner = DragOwner::RegionStroke;
+    m_impl->dragButton = event->button();
+    m_impl->pressPos = event->pos();
+    m_impl->movingId.clear();
+    updateCursor();
+
+    if (m_impl->activeTool == AnnotationTool::Brush) {
+        const core::PointF press = m_impl->regionStroke.lastSample;
+        addRegionStamp(core::capsule(press, press, m_impl->regionStroke.radiusSlide));
+    }
+    update();
+}
+
+void ViewportWidget::addRegionStamp(const core::PolygonGeometry& stamp)
+{
+    Impl::RegionStroke& stroke = m_impl->regionStroke;
+    if (!stroke.active) {
+        return;
+    }
+    core::RegionEdit edit = stroke.subtract ? core::regionDifference(stroke.working, stamp)
+                                            : core::regionUnion(stroke.working, stamp);
+    if (edit.ring.has_value()) {
+        stroke.working = std::move(*edit.ring);
+        if (stroke.target == StrokeTarget::EditSelected) {
+            stroke.applied = true;
+            m_impl->annotations->setGeometry(stroke.editedId, stroke.working);
+        }
+    } else if (const QString reason = regionRefusalMessage(edit.refusal, stroke.subtract);
+               !reason.isEmpty() && !stroke.refusalReported) {
+        stroke.refusalReported = true;
+        emit annotationEditBlocked(reason);
+    }
+    update();
+}
+
+void ViewportWidget::commitRegionStroke()
+{
+    if (!m_impl->regionStroke.active) {
+        return;
+    }
+    // Taken out and the drag ended before anything below can emit: a listener
+    // that moved the focus would come back in through focusOutEvent and commit
+    // the same stroke twice.
+    Impl::RegionStroke stroke = std::exchange(m_impl->regionStroke, {});
+    m_impl->dragOwner = DragOwner::None;
+    m_impl->dragButton = Qt::NoButton;
+    updateCursor();
+    update();
+
+    if (stroke.target == StrokeTarget::EditSelected) {
+        const core::Annotation* now = m_impl->annotations->find(stroke.editedId);
+        if (!stroke.applied || now == nullptr) {
+            return;
+        }
+        // The edit is stored as the arithmetic returned it. Simplifying the
+        // whole ring would move vertices the stroke never touched, by an
+        // amount that depends on the zoom (design spec 5.3).
+        const auto* before = std::get_if<core::PolygonGeometry>(&stroke.original->geometry());
+        const auto* after = std::get_if<core::PolygonGeometry>(&now->geometry());
+        if (before != nullptr && after != nullptr && core::sameVertices(*before, *after)) {
+            // Back to the shape it started from: the original goes back whole,
+            // so modifiedAt does not claim an edit.
+            m_impl->annotations->restore(*stroke.original);
+            return;
+        }
+        pushGeometryCommand(stroke.editedId, *stroke.original,
+                            m_impl->activeTool == AnnotationTool::Brush ? tr("Brush") : tr("Wand"));
+        return;
+    }
+
+    // Once, here, and only for a new shape: half a screen pixel at the zoom it
+    // was painted at.
+    const double scale = m_impl->controller ? m_impl->controller->viewport().scale() : 0.0;
+    core::PolygonGeometry ring =
+        core::simplifiedRing(stroke.working, screenToleranceToSlide(kSimplifyScreenPx, scale));
+    if (ring.vertices.size() < core::kMinPolygonVertices) {
+        return;
+    }
+    if (!m_impl->annotationsEditable()) {
+        emit annotationEditBlocked(readOnlyEditMessage());
+        return;
+    }
+    if (const QString refusal = activeLayerRefusal(); !refusal.isEmpty()) {
+        emit annotationEditBlocked(refusal);
+        return;
+    }
+    const std::string id = m_impl->annotations->add(std::move(ring));
+    pushCreateCommand(id);
+    m_impl->annotations->setSelected(id);
+}
+
+void ViewportWidget::cancelRegionStroke()
+{
+    if (!m_impl->regionStroke.active) {
+        return;
+    }
+    const Impl::RegionStroke stroke = std::exchange(m_impl->regionStroke, {});
+    m_impl->dragOwner = DragOwner::None;
+    m_impl->dragButton = Qt::NoButton;
+    // restore(), not setGeometry(), which would restamp modifiedAt for a
+    // gesture that changed nothing.
+    if (stroke.applied) {
+        m_impl->annotations->restore(*stroke.original);
+    }
+    updateCursor();
+    update();
+}
+
 void ViewportWidget::recordVertexDrag()
 {
     if (m_impl->vertexDragOriginal.has_value()) {
@@ -4004,7 +4170,8 @@ bool ViewportWidget::isDragInFlight() const
     // drags that cache state an undo could invalidate -- movingId and the
     // pending shape. A pan caches neither, so swallowing Ctrl+Z during one
     // would be a silent no-op for no benefit.
-    return m_impl->dragOwner == DragOwner::Tool || m_impl->dragOwner == DragOwner::MoveAnnotation;
+    return m_impl->dragOwner == DragOwner::Tool || m_impl->dragOwner == DragOwner::MoveAnnotation
+           || m_impl->dragOwner == DragOwner::RegionStroke;
 }
 
 bool ViewportWidget::hasLiveTrace() const
@@ -4733,6 +4900,39 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
             painter.setBrush(Qt::NoBrush);
         }
     }
+
+    // A new region being brushed, filled so it reads as painted. An edited
+    // shape needs nothing here: it is in the model and changes there.
+    if (m_impl->regionStroke.active && m_impl->regionStroke.target == StrokeTarget::NewShape
+        && !m_impl->regionStroke.working.vertices.empty()) {
+        const QColor previewColor(0xE6, 0x7E, 0x22);
+        QColor fill = previewColor;
+        fill.setAlpha(0x40);
+        painter.setPen(QPen(previewColor, 2.0, Qt::DashLine));
+        painter.setBrush(QBrush(fill));
+        painter.drawPath(screenPath(core::outline(m_impl->regionStroke.working)));
+        painter.setBrush(Qt::NoBrush);
+    }
+
+    if (m_impl->brushCursorVisible) {
+        paintBrushCursor(painter);
+    }
+}
+
+void ViewportWidget::paintBrushCursor(QPainter& painter)
+{
+    const QColor previewColor(0xE6, 0x7E, 0x22);
+    // Asked of the keyboard, not of the last mouse event: the circle has to
+    // turn dashed when the key goes down, before the pointer moves.
+    const bool subtract = isSubtractModifier(QGuiApplication::keyboardModifiers());
+    painter.setPen(QPen(previewColor, 1.0, subtract ? Qt::DashLine : Qt::SolidLine));
+    painter.setBrush(Qt::NoBrush);
+    const double radius = m_impl->brushDiameterPx * 0.5;
+    painter.drawEllipse(m_impl->brushCursorPos, radius, radius);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QBrush(previewColor));
+    painter.drawEllipse(m_impl->brushCursorPos, 1.0, 1.0);
+    painter.setBrush(Qt::NoBrush);
 }
 
 void ViewportWidget::setActiveTool(AnnotationTool tool)
@@ -4743,6 +4943,9 @@ void ViewportWidget::setActiveTool(AnnotationTool tool)
     // Words being typed are kept, not dropped: a tool shortcut is not a
     // decision to throw them away. Escape is.
     commitTextEditing();
+    // Nor is it one to drop a stroke. Ahead of the reassignment below, because
+    // the undo step is named after the tool that made it.
+    commitRegionStroke();
     // Tool changes need not touch `drawing`, which cannot outlive a press. The
     // pending shape can, so it has to be dropped here explicitly.
     discardPendingShape();
@@ -4762,6 +4965,7 @@ void ViewportWidget::setActiveTool(AnnotationTool tool)
         m_impl->dragButton = Qt::NoButton;
     }
     m_impl->activeTool = tool;
+    m_impl->brushCursorVisible = tool == AnnotationTool::Brush && underMouse();
     updateCursor();
     update();
     emit activeToolChanged(tool);
@@ -4803,6 +5007,9 @@ void ViewportWidget::resetAnnotationState()
     // slide being left, which an Escape would restore onto the next one.
     m_impl->resizingHandle.reset();
     m_impl->boxResizeOriginal.reset();
+    // And again: a stroke holds a whole annotation, or a painted region, from
+    // the slide being left. releaseSlide() has already committed it.
+    m_impl->regionStroke = {};
     // The annotation this held belongs to the slide being left. Kept, it would
     // be restored onto a different slide by an Escape or an undo step.
     m_impl->moveOriginal.reset();
@@ -4923,12 +5130,22 @@ void ViewportWidget::updateCursor()
     case DragOwner::Tool:
         setCursor(Qt::CrossCursor);
         return;
+    case DragOwner::RegionStroke:
+        setCursor(m_impl->activeTool == AnnotationTool::Brush ? Qt::BlankCursor : Qt::CrossCursor);
+        return;
     case DragOwner::None:
         break;
     }
 
     if (m_impl->spaceHeld) {
         setCursor(Qt::OpenHandCursor);
+        return;
+    }
+
+    // The brush circle is the cursor, but only a slide has it painted: hiding
+    // the system one over an empty viewport would leave no pointer at all.
+    if (m_impl->activeTool == AnnotationTool::Brush && m_impl->slideOpen) {
+        setCursor(Qt::BlankCursor);
         return;
     }
 
@@ -5658,7 +5875,8 @@ void ViewportWidget::paintGL()
     // annotations, and out of the snapshot for the same reason.
     if (overlayNeedsPainting(!m_impl->annotations->annotations().empty(), m_impl->drawing,
                              m_impl->pending.active, m_impl->anglePending,
-                             m_impl->results != nullptr && m_impl->results->attached(), false, false)) {
+                             m_impl->results != nullptr && m_impl->results->attached(),
+                             m_impl->regionStroke.active, m_impl->brushCursorVisible)) {
         QPainter painter(this);
         paintResults(painter);
         paintAnnotations(painter);
@@ -5856,6 +6074,41 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
         }
     }
 
+    if (owner == DragOwner::RegionStroke) {
+        if (!m_impl->controller) {
+            QOpenGLWidget::mousePressEvent(event);
+            return;
+        }
+        // An edit is applied live, so a read-only slide has to be refused here
+        // and not only at the commit.
+        if (!m_impl->annotationsEditable()) {
+            emit annotationEditBlocked(readOnlyEditMessage());
+            event->accept();
+            return;
+        }
+        const std::string& selectedId = m_impl->annotations->selectedId();
+        const bool pressInsideSelected = !pressHitId.empty() && pressHitId == selectedId;
+        const StrokeTargetDecision decision =
+            regionStrokeTarget(m_impl->annotations->find(selectedId), pressInsideSelected, lockRefusal(selectedId),
+                               event->modifiers());
+        if (decision.target == StrokeTarget::Refused) {
+            emit annotationEditBlocked(decision.refusal);
+            event->accept();
+            return;
+        }
+        // The active layer matters only to a shape that will land on it; the
+        // selected shape's own layer was asked above. A refused press starts
+        // nothing, as every other refused brush press does.
+        const QString refusal = decision.target == StrokeTarget::NewShape ? activeLayerRefusal() : QString();
+        if (refusal.isEmpty()) {
+            beginRegionStroke(event, decision.target);
+        } else {
+            emit annotationEditBlocked(refusal);
+        }
+        event->accept();
+        return;
+    }
+
     if (owner == DragOwner::Pan) {
         m_impl->dragOwner = DragOwner::Pan;
         m_impl->dragButton = event->button();
@@ -6019,6 +6272,15 @@ void ViewportWidget::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    // Returns before the selection click below: a dab is a click by distance,
+    // and would re-select whatever lay under the disc it has just made.
+    if (m_impl->dragOwner == DragOwner::RegionStroke) {
+        commitRegionStroke();
+        event->accept();
+        update();
+        return;
+    }
+
     // Scoped to a tool drag: a space-held or middle-button pan released
     // mid-trace must still take the ordinary path below.
     if (m_impl->pending.active && m_impl->dragOwner == DragOwner::Tool) {
@@ -6120,6 +6382,28 @@ void ViewportWidget::mouseReleaseEvent(QMouseEvent* event)
 
 void ViewportWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    m_impl->brushCursorPos = event->position();
+    m_impl->brushCursorVisible = m_impl->activeTool == AnnotationTool::Brush;
+    if (m_impl->brushCursorVisible) {
+        update();
+    }
+
+    if (m_impl->dragOwner == DragOwner::RegionStroke && m_impl->controller) {
+        double slideX = 0.0;
+        double slideY = 0.0;
+        m_impl->controller->screenToSlide(event->pos().x(), event->pos().y(), slideX, slideY);
+        const core::PointF cursor{slideX, slideY};
+        if (m_impl->activeTool == AnnotationTool::Brush
+            && shouldAppendTrailPoint(m_impl->regionStroke.lastSample, cursor,
+                                      m_impl->controller->viewport().scale())) {
+            addRegionStamp(core::capsule(m_impl->regionStroke.lastSample, cursor, m_impl->regionStroke.radiusSlide));
+            // Moved on even when the stamp was refused, so erasing along an
+            // edge resumes where the cursor is.
+            m_impl->regionStroke.lastSample = cursor;
+        }
+        event->accept();
+    }
+
     if (m_impl->dragOwner == DragOwner::Pan && m_impl->controller) {
         QPoint delta = event->pos() - m_impl->lastMousePos;
         m_impl->controller->pan(static_cast<double>(delta.x()),
@@ -6317,6 +6601,23 @@ void ViewportWidget::wheelEvent(QWheelEvent* event)
         return;
     }
 
+    // Ahead of the zoom, which it replaces for these two tools.
+    if (wheelAdjustsRegionTool(m_impl->activeTool, event->modifiers())) {
+        const int notches = static_cast<int>(std::lround(event->angleDelta().y() / 120.0));
+        if (notches != 0) {
+            if (m_impl->activeTool == AnnotationTool::Brush) {
+                m_impl->brushDiameterPx = steppedBrushDiameter(m_impl->brushDiameterPx, notches);
+                emit brushDiameterChanged(m_impl->brushDiameterPx);
+            } else {
+                m_impl->wandTolerance = steppedWandTolerance(m_impl->wandTolerance, notches);
+                emit wandToleranceChanged(m_impl->wandTolerance);
+            }
+        }
+        event->accept();
+        update();
+        return;
+    }
+
     double angleDelta = event->angleDelta().y();
     if (std::abs(angleDelta) < 1.0) {
         event->accept();
@@ -6418,6 +6719,11 @@ void ViewportWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
 void ViewportWidget::keyPressEvent(QKeyEvent* event)
 {
+    // Alt and Ctrl make the brush circle dashed. Not consumed.
+    if (m_impl->brushCursorVisible && (event->key() == Qt::Key_Alt || event->key() == Qt::Key_Control)) {
+        update();
+    }
+
     // Auto-repeat would otherwise re-enter pan mode on every repeat.
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         m_impl->spaceHeld = true;
@@ -6439,6 +6745,14 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
         return;
     }
 
+    // Ignored during a stroke, as Undo is: the selected shape may be the one
+    // being brushed, and its delete would record the half-made edit as the
+    // state to come back to.
+    if (event->key() == Qt::Key_Delete && m_impl->dragOwner == DragOwner::RegionStroke) {
+        event->accept();
+        return;
+    }
+
     if (event->key() == Qt::Key_Delete && !m_impl->annotations->selectedId().empty()) {
         if (!m_impl->annotationsEditable()) {
             emit annotationEditBlocked(readOnlyEditMessage());
@@ -6456,7 +6770,10 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
     if (event->key() == Qt::Key_Escape) {
         bool cancelled = false;
 
-        if (m_impl->pending.active || m_impl->anglePending) {
+        if (m_impl->regionStroke.active) {
+            cancelRegionStroke();
+            cancelled = true;
+        } else if (m_impl->pending.active || m_impl->anglePending) {
             discardPendingShape();
             endToolDrag();
             cancelled = true;
@@ -6588,6 +6905,9 @@ void ViewportWidget::keyPressEvent(QKeyEvent* event)
 
 void ViewportWidget::keyReleaseEvent(QKeyEvent* event)
 {
+    if (m_impl->brushCursorVisible && (event->key() == Qt::Key_Alt || event->key() == Qt::Key_Control)) {
+        update();
+    }
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         m_impl->spaceHeld = false;
         updateCursor();
@@ -6630,6 +6950,9 @@ void ViewportWidget::focusOutEvent(QFocusEvent* event)
     if (m_impl->dragOwner == DragOwner::Tool && m_impl->drawing) {
         commitDrawDrag();
     }
+    // A stroke is kept for the same reason, and here Alt is no rarity: it is
+    // the erase modifier, and letting go of it before the button is enough.
+    commitRegionStroke();
     // A vertex drag abandoned by focus loss has already written every
     // intermediate position into the model through the per-frame update, so
     // the edit is committed, modifiedAt is restamped and autosave will write
@@ -6666,6 +6989,25 @@ void ViewportWidget::focusOutEvent(QFocusEvent* event)
     updateCursor();
     update();
     QOpenGLWidget::focusOutEvent(event);
+}
+
+void ViewportWidget::enterEvent(QEnterEvent* event)
+{
+    m_impl->brushCursorPos = event->position();
+    m_impl->brushCursorVisible = m_impl->activeTool == AnnotationTool::Brush;
+    if (m_impl->brushCursorVisible) {
+        update();
+    }
+    QOpenGLWidget::enterEvent(event);
+}
+
+void ViewportWidget::leaveEvent(QEvent* event)
+{
+    if (m_impl->brushCursorVisible) {
+        m_impl->brushCursorVisible = false;
+        update();
+    }
+    QOpenGLWidget::leaveEvent(event);
 }
 
 } // namespace slideio::viewer::ui

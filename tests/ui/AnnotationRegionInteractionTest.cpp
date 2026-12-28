@@ -147,3 +147,26 @@ TEST_CASE("Ctrl+wheel adjusts only the region tools", "[ui][AnnotationRegionInte
     CHECK_FALSE(wheelAdjustsRegionTool(AnnotationTool::Brush, Qt::NoModifier));
     CHECK_FALSE(wheelAdjustsRegionTool(AnnotationTool::Rectangle, Qt::ControlModifier));
 }
+
+TEST_CASE("a refused stamp says why and a stamp that changed nothing is silent", "[ui][AnnotationRegionInteraction]")
+{
+    using core::RegionRefusal;
+    CHECK(regionRefusalMessage(RegionRefusal::WouldSplit, true)
+          == "Erasing there would split the shape into two; a shape is one piece.");
+    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, true)
+          == "That would make a hole; holes are not supported yet.");
+    CHECK(regionRefusalMessage(RegionRefusal::WouldMakeHole, false)
+          == "That would make a hole; holes are not supported yet.");
+    CHECK(regionRefusalMessage(RegionRefusal::WouldEmpty, true)
+          == "Erasing everything is not allowed; delete the annotation instead.");
+    CHECK(regionRefusalMessage(RegionRefusal::NoChange, true).isEmpty());
+    CHECK(regionRefusalMessage(RegionRefusal::None, false).isEmpty());
+}
+
+TEST_CASE("a refused addition is not described as erasing", "[ui][AnnotationRegionInteraction]")
+{
+    // Shift+drag starting outside the selected shape: the first stamps are
+    // disjoint from it, which the arithmetic also reports as a split.
+    CHECK(regionRefusalMessage(core::RegionRefusal::WouldSplit, false)
+          == "That does not touch the selected shape; a shape is one piece.");
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slideio/viewer/core/Annotation.h"
+#include "slideio/viewer/core/AnnotationRegion.h"
 #include "slideio/viewer/ui/AnnotationInteraction.h"
 
 #include <QPoint>
@@ -73,6 +74,13 @@ struct StrokeTargetDecision
 [[nodiscard]] StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool pressInsideSelected,
                                                       const QString& selectedLayerRefusal,
                                                       Qt::KeyboardModifiers mods);
+
+/// What the status bar says about a stamp the region arithmetic refused. Empty
+/// for None and for NoChange, which are silent: a stamp that never touched the
+/// shape refused the user nothing. A split has two wordings, because adding
+/// with Shift from outside the shape is refused as a split too and nothing is
+/// being erased there.
+[[nodiscard]] QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract);
 
 /// Brush radius in slide units. 0 for a non-positive scale rather than
 /// dividing by it.

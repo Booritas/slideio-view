@@ -331,6 +331,7 @@ struct MainWindow::Impl
     QAction* textToolAction = nullptr;
     QAction* rulerToolAction = nullptr;
     QAction* angleToolAction = nullptr;
+    QAction* brushToolAction = nullptr;
     QAction* preferencesAction = nullptr;
     QAction* openAnnotationsFolderAction = nullptr;
     QAction* importAnnotationsAction = nullptr;
@@ -810,6 +811,12 @@ struct MainWindow::Impl
         angleToolAction->setStatusTip(
             "Measure an angle: press at the vertex, drag along the first ray, then click the second ray's end");
 
+        brushToolAction = new QAction("&Brush", owner);
+        brushToolAction->setCheckable(true);
+        brushToolAction->setShortcut(QKeySequence("B"));
+        brushToolAction->setStatusTip(
+            "Paint a region by dragging; Alt or Ctrl erases from the selected polygon; Ctrl+wheel sets the size");
+
         // These are the only bare-letter shortcuts in the application; every
         // other one here is modifier-qualified. Qt matches shortcuts before the
         // key reaches the focus widget, so at the default window scope "v" and
@@ -828,6 +835,7 @@ struct MainWindow::Impl
         textToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         rulerToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         angleToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        brushToolAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
 
         auto* toolGroup = new QActionGroup(owner);
         toolGroup->setExclusive(true);
@@ -841,6 +849,7 @@ struct MainWindow::Impl
         toolGroup->addAction(textToolAction);
         toolGroup->addAction(rulerToolAction);
         toolGroup->addAction(angleToolAction);
+        toolGroup->addAction(brushToolAction);
         // Spec §6: no drawing tools without a slide. Enabled and disabled from
         // ViewportWidget::annotationsAvailableChanged, which says more than
         // "a slide is open": an associated image and a slide whose annotation
@@ -854,6 +863,7 @@ struct MainWindow::Impl
         textToolAction->setEnabled(false);
         rulerToolAction->setEnabled(false);
         angleToolAction->setEnabled(false);
+        brushToolAction->setEnabled(false);
 
         importAnnotationsAction = new QAction("&Import Annotations...", owner);
         importAnnotationsAction->setStatusTip(
@@ -1043,6 +1053,7 @@ struct MainWindow::Impl
         toolsMenu->addAction(textToolAction);
         toolsMenu->addAction(rulerToolAction);
         toolsMenu->addAction(angleToolAction);
+        toolsMenu->addAction(brushToolAction);
         // Preferences lives here rather than under Edit, which holds only Undo
         // and Redo. setMenuRole() moves it to the application menu on macOS
         // regardless. (The comment here used to say there was no Edit menu at
@@ -1209,6 +1220,7 @@ struct MainWindow::Impl
         viewportWidget->addAction(textToolAction);
         viewportWidget->addAction(rulerToolAction);
         viewportWidget->addAction(angleToolAction);
+        viewportWidget->addAction(brushToolAction);
 
         QObject::connect(panToolAction, &QAction::triggered, owner, [this]() {
             viewportWidget->setActiveTool(AnnotationTool::Pan);
@@ -1261,6 +1273,9 @@ struct MainWindow::Impl
         QObject::connect(angleToolAction, &QAction::triggered, owner, [selectDrawingTool]() {
             selectDrawingTool(AnnotationTool::Angle);
         });
+        QObject::connect(brushToolAction, &QAction::triggered, owner, [selectDrawingTool]() {
+            selectDrawingTool(AnnotationTool::Brush);
+        });
 
         QObject::connect(preferencesAction, &QAction::triggered, owner, [this]() {
             openPreferences();
@@ -1311,6 +1326,13 @@ struct MainWindow::Impl
                              textToolAction->setChecked(tool == AnnotationTool::Text);
                              rulerToolAction->setChecked(tool == AnnotationTool::Ruler);
                              angleToolAction->setChecked(tool == AnnotationTool::Angle);
+                             brushToolAction->setChecked(tool == AnnotationTool::Brush);
+                             if (tool == AnnotationTool::Brush) {
+                                 // Erasing and sizing have no control on screen.
+                                 statusBarManager->showTransientMessage(
+                                     tr("Paint a region by dragging; Alt or Ctrl erases from the "
+                                        "selected polygon; Ctrl+wheel sets the size"));
+                             }
                              if (isNPointTool(tool)) {
                                  // A user who clicks once and does not know how
                                  // to finish has no affordance at all otherwise.
@@ -1327,6 +1349,17 @@ struct MainWindow::Impl
 
         QObject::connect(viewportWidget, &ViewportWidget::annotationEditBlocked, owner,
                          [this](const QString& reason) { statusBarManager->showTransientMessage(reason); });
+
+        // The viewport has already applied the new value; this keeps it for
+        // the next launch and shows the number, which nothing else does.
+        QObject::connect(viewportWidget, &ViewportWidget::brushDiameterChanged, owner, [this](int diameterPx) {
+            annotationSettings->setBrushDiameterPx(diameterPx);
+            statusBarManager->showTransientMessage(tr("Brush: %1 px").arg(diameterPx));
+        });
+        QObject::connect(viewportWidget, &ViewportWidget::wandToleranceChanged, owner, [this](int tolerance) {
+            annotationSettings->setWandTolerance(tolerance);
+            statusBarManager->showTransientMessage(tr("Wand tolerance: %1").arg(tolerance));
+        });
 
         // A field typed into but not yet committed would otherwise be wiped
         // when the model empties. This used to be a call placed by hand ahead
@@ -1698,6 +1731,7 @@ struct MainWindow::Impl
             textToolAction->setEnabled(false);
             rulerToolAction->setEnabled(false);
             angleToolAction->setEnabled(false);
+            brushToolAction->setEnabled(false);
             closeAction->setEnabled(false);
             exportCountsAction->setEnabled(false);
             exportMeasurementsAction->setEnabled(false);
@@ -2605,6 +2639,7 @@ void MainWindow::Impl::applyAnnotationAvailability(bool available, const QString
     textToolAction->setEnabled(available);
     rulerToolAction->setEnabled(available);
     angleToolAction->setEnabled(available);
+    brushToolAction->setEnabled(available);
     // Import creates annotations, so it follows the tools, not the exports.
     importAnnotationsAction->setEnabled(available);
     // Same gate for the properties editor's fields. A read-only slide still

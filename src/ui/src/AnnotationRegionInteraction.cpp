@@ -66,6 +66,26 @@ StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected, bool p
     return {};
 }
 
+QString regionRefusalMessage(core::RegionRefusal refusal, bool subtract)
+{
+    switch (refusal) {
+    case core::RegionRefusal::WouldSplit:
+        return subtract ? QCoreApplication::translate(
+                              kContext, "Erasing there would split the shape into two; a shape is one piece.")
+                        : QCoreApplication::translate(
+                              kContext, "That does not touch the selected shape; a shape is one piece.");
+    case core::RegionRefusal::WouldMakeHole:
+        return QCoreApplication::translate(kContext, "That would make a hole; holes are not supported yet.");
+    case core::RegionRefusal::WouldEmpty:
+        return QCoreApplication::translate(
+            kContext, "Erasing everything is not allowed; delete the annotation instead.");
+    case core::RegionRefusal::None:
+    case core::RegionRefusal::NoChange:
+        break;
+    }
+    return {};
+}
+
 double brushRadiusSlide(int diameterPx, double viewportScale)
 {
     if (viewportScale <= 0.0) {
