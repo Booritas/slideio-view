@@ -2465,7 +2465,7 @@ void MainWindow::Impl::buildAutomation()
     automation->setBusyExempt({QStringLiteral("viewer.describe"), QStringLiteral("viewer.state")});
     QObject::connect(automation.get(), &app::AutomationServer::commandReceived, owner,
                      [](const QString& method, const QJsonObject& params) {
-                         spdlog::info("Automation: {} {}", method.toStdString(),
+                         spdlog::info("Automation: {} {}", elideMethodForLog(method).toStdString(),
                                       elideParamsForLog(params).toStdString());
                      });
     QObject::connect(automation.get(), &app::AutomationServer::clientCountChanged, owner, [this](int count) {

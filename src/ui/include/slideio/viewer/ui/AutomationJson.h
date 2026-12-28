@@ -124,7 +124,14 @@ applyLayerPatch(std::vector<core::AnnotationLayer> layers, const QJsonObject& pa
                                                                                const QJsonObject& params);
 
 /// `params` as compact JSON for the log. At any depth, a string of over 200
-/// characters and whatever a key named `png` holds are written as "<n bytes>".
+/// characters and whatever a key named `png` holds are written as "<n bytes>",
+/// and an array of over 32 elements as "<n items>". The result is at most 2000
+/// bytes; one cut to fit ends in "…".
 [[nodiscard]] QByteArray elideParamsForLog(const QJsonObject& params);
+
+/// A method name for the log, which is whatever a client sent: over 200
+/// characters it is written as "<n bytes>", and control characters and line
+/// separators become '?', so that a name cannot forge a log line.
+[[nodiscard]] QString elideMethodForLog(const QString& method);
 
 } // namespace slideio::viewer::ui

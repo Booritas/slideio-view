@@ -43,7 +43,7 @@ public:
     /// permanent indicators are unaffected.
     void showTransientMessage(const QString& text);
 
-    /// "Automation: n client(s)" while automation clients are connected; hidden at 0.
+    /// "Automation: 1 client", "Automation: 2 clients"; hidden at 0.
     void setAutomationClientCount(int count);
 
 signals:

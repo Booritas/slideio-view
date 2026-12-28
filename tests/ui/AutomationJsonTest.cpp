@@ -631,3 +631,46 @@ TEST_CASE("elideParamsForLog never writes what a png key holds", "[AutomationJso
           == R"({"image":{"png":"<3 bytes>","width":5}})");
     CHECK(elideParamsForLog({{"png", QJsonArray{1, 2}}}) == R"({"png":"<5 bytes>"})");
 }
+
+TEST_CASE("elideParamsForLog writes the item count of a long array", "[AutomationJson]")
+{
+    QJsonArray numbers;
+    for (int i = 0; i < 32; ++i) {
+        numbers.append(1);
+    }
+    CHECK(elideParamsForLog({{"v", numbers}}).count("1,") == 31);
+    numbers.append(1);
+    CHECK(elideParamsForLog({{"v", numbers}}) == R"({"v":"<33 items>"})");
+    CHECK(elideParamsForLog({{"rings", QJsonArray{numbers, 2}}}) == R"({"rings":["<33 items>",2]})");
+}
+
+TEST_CASE("elideParamsForLog cuts its result to 2000 bytes between characters", "[AutomationJson]")
+{
+    // Two-byte characters after prefixes of either parity: one of the two puts
+    // the cut inside a character.
+    for (const QString& prefix : {QString("k"), QString("kk")}) {
+        QJsonObject params;
+        for (int i = 10; i < 30; ++i) {
+            params.insert(prefix + QString::number(i), QString(150, QChar(0x00FC)));
+        }
+        const QByteArray whole = QJsonDocument(params).toJson(QJsonDocument::Compact);
+        const QByteArray text = elideParamsForLog(params);
+        const QByteArray marker = QString(QChar(0x2026)).toUtf8();
+        INFO(prefix.toStdString());
+        CHECK(text.size() <= 2000);
+        CHECK(text.size() >= 1999);
+        REQUIRE(text.endsWith(marker));
+        CHECK(whole.startsWith(text.chopped(marker.size())));
+        CHECK(QString::fromUtf8(text).toUtf8() == text);
+        CHECK_FALSE(QString::fromUtf8(text).contains(QChar::ReplacementCharacter));
+    }
+}
+
+TEST_CASE("elideMethodForLog keeps a method name to one short line", "[AutomationJson]")
+{
+    CHECK(elideMethodForLog("viewer.state") == "viewer.state");
+    CHECK(elideMethodForLog("a\r\nb\tc") == "a??b?c");
+    CHECK(elideMethodForLog(QString("a") + QChar(0x2028) + "b") == "a?b");
+    CHECK(elideMethodForLog(QString(200, 'm')) == QString(200, 'm'));
+    CHECK(elideMethodForLog(QString(201, 'm')) == "<201 bytes>");
+}

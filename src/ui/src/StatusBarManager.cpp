@@ -172,7 +172,8 @@ void StatusBarManager::setAutomationClientCount(int count)
     if (m_automationLabel == nullptr) {
         return;
     }
-    m_automationLabel->setText(tr("Automation: %n client(s)", nullptr, count));
+    // Two strings, not %n: no translator is installed, so "(s)" would be shown as it is.
+    m_automationLabel->setText(count == 1 ? tr("Automation: 1 client") : tr("Automation: %1 clients").arg(count));
     m_automationLabel->setVisible(count > 0);
 }
 
