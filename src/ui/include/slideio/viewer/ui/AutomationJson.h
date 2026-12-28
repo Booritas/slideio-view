@@ -8,6 +8,7 @@
 #include "slideio/viewer/core/ResultsSource.h"
 #include "slideio/viewer/core/Types.h"
 
+#include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -121,5 +122,9 @@ applyLayerPatch(std::vector<core::AnnotationLayer> layers, const QJsonObject& pa
 /// `view` patched; fillOpacity is clamped to [0, 1] and a null `colour` clears the layer's own colour.
 [[nodiscard]] jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLayerView view,
                                                                                const QJsonObject& params);
+
+/// `params` as compact JSON for the log. At any depth, a string of over 200
+/// characters and whatever a key named `png` holds are written as "<n bytes>".
+[[nodiscard]] QByteArray elideParamsForLog(const QJsonObject& params);
 
 } // namespace slideio::viewer::ui

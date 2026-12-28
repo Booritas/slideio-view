@@ -6,6 +6,8 @@
 #include "slideio/viewer/app/AsapXmlImport.h"
 #include "slideio/viewer/app/AnnotationPersistenceService.h"
 #include "slideio/viewer/app/AnnotationRetagCommand.h"
+#include "slideio/viewer/app/AutomationInstanceFile.h"
+#include "slideio/viewer/app/AutomationServer.h"
 #include "slideio/viewer/app/ResultsOverlayService.h"
 #include "slideio/viewer/app/UndoRedoStack.h"
 #include "slideio/viewer/app/WorkspaceSwitch.h"
@@ -36,6 +38,10 @@
 #include "slideio/viewer/ui/AnnotationSettings.h"
 #include "slideio/viewer/ui/AppPaths.h"
 #include "slideio/viewer/ui/AssociatedImageWindow.h"
+#include "slideio/viewer/ui/AutomationCommands.h"
+#include "slideio/viewer/ui/AutomationJson.h"
+#include "slideio/viewer/ui/AutomationSettings.h"
+#include "slideio/viewer/ui/BuildInfo.h"
 #include "slideio/viewer/ui/BuiltLevelCacheSettings.h"
 #include "slideio/viewer/ui/ChannelMixerPanel.h"
 #include "slideio/viewer/ui/ColorProfilePolicy.h"
@@ -69,7 +75,9 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -100,6 +108,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTextEdit>
 #include <QThreadPool>
@@ -434,6 +443,18 @@ struct MainWindow::Impl
     /// another folder, that one too. Applies to slides opened from now on.
     void applyBuiltLevelCacheSettings(const BuiltLevelCacheSettings& settings,
                                       const BuiltLevelCacheSettings* previous);
+
+    /// This instance's automation setting, kept like builtLevelCacheSettings.
+    AutomationSettings automationSettings;
+    /// The automation endpoint. Always there with its commands registered;
+    /// listening only between startAutomation() and stopAutomation().
+    std::unique_ptr<app::AutomationServer> automation;
+    void buildAutomation();
+    /// Listens and writes the instance file clients find this process by.
+    void startAutomation();
+    /// Closes every connection and removes the instance file.
+    void stopAutomation();
+
     /// Enables or disables everything that writes annotations, and says why not.
     /// Driven from two signals: ViewportWidget::annotationsAvailableChanged,
     /// which carries the better wording on an open or close, and
@@ -2430,6 +2451,69 @@ void MainWindow::Impl::applyBuiltLevelCacheSettings(const BuiltLevelCacheSetting
     }
 }
 
+void MainWindow::Impl::buildAutomation()
+{
+    automation = std::make_unique<app::AutomationServer>();
+    // A command changing state under a modal dialog would act beneath a
+    // question the user is still answering.
+    automation->setBusyCheck([]() -> std::optional<QString> {
+        if (QApplication::activeModalWidget() == nullptr) {
+            return std::nullopt;
+        }
+        return QStringLiteral("a dialog is open");
+    });
+    automation->setBusyExempt({QStringLiteral("viewer.describe"), QStringLiteral("viewer.state")});
+    QObject::connect(automation.get(), &app::AutomationServer::commandReceived, owner,
+                     [](const QString& method, const QJsonObject& params) {
+                         spdlog::info("Automation: {} {}", method.toStdString(),
+                                      elideParamsForLog(params).toStdString());
+                     });
+    QObject::connect(automation.get(), &app::AutomationServer::clientCountChanged, owner, [this](int count) {
+        spdlog::info("Automation: {} client(s) connected", count);
+        statusBarManager->setAutomationClientCount(count);
+    });
+    QObject::connect(statusBarManager, &StatusBarManager::disconnectAutomationClientsRequested, automation.get(),
+                     &app::AutomationServer::disconnectClients);
+    registerViewerCommands(*automation, *owner);
+}
+
+void MainWindow::Impl::startAutomation()
+{
+    const QString appLocalData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (appLocalData.isEmpty()) {
+        // The instance folder would be "/automation", at the filesystem root.
+        spdlog::warn("Automation: no local data folder for this user; not listening");
+        return;
+    }
+    const QString directory = app::instanceDirectory(appLocalData);
+    app::sweepInstances(directory, app::processIsAlive);
+
+    const qint64 pid = QCoreApplication::applicationPid();
+    const QString serverName = QStringLiteral("slideio-viewer-%1").arg(pid);
+    if (!automation->listen(serverName)) {
+        spdlog::warn("Automation: could not listen on {}", serverName.toStdString());
+        return;
+    }
+    const app::InstanceRecord record{pid, automation->fullServerName(), QString::fromLatin1(kAppVersion),
+                                     kProtocolVersion, QDateTime::currentDateTimeUtc().toString(Qt::ISODate)};
+    if (!app::writeInstance(directory, record)) {
+        spdlog::warn("Automation: could not write the instance file in '{}'; clients cannot find this viewer",
+                     directory.toStdString());
+    }
+    spdlog::info("Automation: listening on {}", automation->fullServerName().toStdString());
+}
+
+void MainWindow::Impl::stopAutomation()
+{
+    if (!automation->isListening()) {
+        return;
+    }
+    automation->close();
+    const QString appLocalData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    app::removeInstance(app::instanceDirectory(appLocalData), QCoreApplication::applicationPid());
+    spdlog::info("Automation: stopped listening");
+}
+
 bool MainWindow::Impl::openPreferences()
 {
     QStringList currentCategories;
@@ -2437,15 +2521,17 @@ bool MainWindow::Impl::openPreferences()
         currentCategories.append(QString::fromStdString(category));
     }
     // This instance's own values, not the shared store, which another instance
-    // may have changed since (spec §5.1): the workspace folder and the cache
-    // settings from their copies here, the brush and the wand from the viewport,
+    // may have changed since (spec §5.1): the workspace folder, the cache and the
+    // automation settings from their copies here, the brush and the wand from the viewport,
     // which holds what they work with now. Only the user name and the categories
     // are read from the store.
     const int brushDiameterPx = viewportWidget->brushDiameterPx();
     const int wandTolerance = viewportWidget->wandTolerance();
     PreferencesDialog dialog(annotationSettings->workspaceDirectory(),
                              annotationSettings->userName(), currentCategories, builtLevelCacheSettings,
-                             brushDiameterPx, wandTolerance, owner);
+                             brushDiameterPx, wandTolerance, automationSettings.enabled, owner);
+    QObject::connect(&dialog, &PreferencesDialog::disconnectAutomationClientsRequested, automation.get(),
+                     &app::AutomationServer::disconnectClients);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -2486,6 +2572,19 @@ bool MainWindow::Impl::openPreferences()
         }
         const BuiltLevelCacheSettings previousCacheSettings = builtLevelCacheSettings;
         applyBuiltLevelCacheSettings(cacheSettings, &previousCacheSettings);
+    }
+
+    if (dialog.automationEnabled() != automationSettings.enabled) {
+        automationSettings.enabled = dialog.automationEnabled();
+        {
+            QSettings settings;
+            saveAutomationSettings(settings, automationSettings);
+        }
+        if (automationSettings.enabled) {
+            startAutomation();
+        } else {
+            stopAutomation();
+        }
     }
 
     const QString entered = dialog.workspaceDirectory();
@@ -3448,8 +3547,9 @@ MainWindow::MainWindow(QWidget* parent)
     setCentralWidget(m_impl->viewportWidget);
     {
         QSettings settings;
-        // The only read of the store: this instance keeps its own copy from here.
+        // The only read of the store: this instance keeps its own copies from here.
         m_impl->applyBuiltLevelCacheSettings(loadBuiltLevelCacheSettings(settings), nullptr);
+        m_impl->automationSettings = loadAutomationSettings(settings);
     }
 
     // Create overlay widgets as children of the viewport
@@ -3967,6 +4067,12 @@ MainWindow::MainWindow(QWidget* parent)
         }
     }
     restoreState(settings.value("mainWindow/state").toByteArray());
+
+    // Last, once everything a command can reach exists.
+    m_impl->buildAutomation();
+    if (m_impl->automationSettings.enabled) {
+        m_impl->startAutomation();
+    }
 }
 
 MainWindow::~MainWindow()
@@ -3987,6 +4093,9 @@ MainWindow::~MainWindow()
     QSettings settings;
     settings.setValue("mainWindow/geometry", saveGeometry());
     settings.setValue("mainWindow/state", saveState());
+
+    // Before anything a command reads goes away.
+    m_impl->stopAutomation();
 
     // The viewport holds a raw pointer to the results service: let go of it
     // first, then destroy the service, whose queued tasks are no-ops after.

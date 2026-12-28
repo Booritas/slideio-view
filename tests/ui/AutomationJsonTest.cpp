@@ -605,3 +605,29 @@ TEST_CASE("resultDetailsJson writes the selected object", "[AutomationJson]")
           == object(R"({"id":"o1","layer":"nuclei","classes":["Tumor"],"stage":"segment",
         "measurements":[{"name":"area","value":12.5,"unit":"um2","assertedBy":"segment"}]})"));
 }
+
+TEST_CASE("elideParamsForLog leaves short parameters as they are", "[AutomationJson]")
+{
+    CHECK(elideParamsForLog({}) == "{}");
+    CHECK(elideParamsForLog({{"path", "C:/slides/a.svs"}, {"z", 3}}) == R"({"path":"C:/slides/a.svs","z":3})");
+    // 200 characters are still written; the limit is on characters, not bytes.
+    const QString longest(200, QChar(0x00FC));
+    CHECK(elideParamsForLog({{"label", longest}}) == "{\"label\":\"" + longest.toUtf8() + "\"}");
+}
+
+TEST_CASE("elideParamsForLog writes the byte count of a long string at any depth", "[AutomationJson]")
+{
+    const QString ascii(201, 'a');
+    const QString umlauts(201, QChar(0x00FC));
+    CHECK(elideParamsForLog({{"notes", ascii}}) == R"({"notes":"<201 bytes>"})");
+    CHECK(elideParamsForLog({{"items", QJsonArray{QJsonObject{{"label", umlauts}}, ascii, "b"}}})
+          == R"({"items":[{"label":"<402 bytes>"},"<201 bytes>","b"]})");
+}
+
+TEST_CASE("elideParamsForLog never writes what a png key holds", "[AutomationJson]")
+{
+    CHECK(elideParamsForLog({{"png", "iVBORw0KGgo="}}) == R"({"png":"<12 bytes>"})");
+    CHECK(elideParamsForLog({{"image", QJsonObject{{"png", "abc"}, {"width", 5}}}})
+          == R"({"image":{"png":"<3 bytes>","width":5}})");
+    CHECK(elideParamsForLog({{"png", QJsonArray{1, 2}}}) == R"({"png":"<5 bytes>"})");
+}
