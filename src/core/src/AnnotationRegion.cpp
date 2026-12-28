@@ -1,4 +1,5 @@
 #include "slideio/viewer/core/AnnotationRegion.h"
+#include "slideio/viewer/core/AnnotationMeasurement.h"
 
 #include <clipper2/clipper.h>
 
@@ -99,6 +100,18 @@ RegionEdit refused(RegionRefusal refusal)
     return RegionEdit{std::nullopt, refusal};
 }
 
+// None when the tree is one outer ring without holes.
+RegionRefusal classify(const Clipper2Lib::PolyTree64& tree)
+{
+    if (tree.Count() == 0) {
+        return RegionRefusal::WouldEmpty;
+    }
+    if (tree.Count() > 1) {
+        return RegionRefusal::WouldSplit;
+    }
+    return tree.Child(0)->Count() > 0 ? RegionRefusal::WouldMakeHole : RegionRefusal::None;
+}
+
 RegionEdit combine(Clipper2Lib::ClipType operation, const PolygonGeometry& base, const PolygonGeometry& stamp)
 {
     const Clipper2Lib::Path64 basePath = toGrid(base);
@@ -112,17 +125,24 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const PolygonGeometry& base,
     Clipper2Lib::PolyTree64 tree;
     Clipper2Lib::Paths64 open;
     clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
+    RegionRefusal refusal = classify(tree);
+    if (refusal != RegionRefusal::None) {
+        return refused(refusal);
+    }
 
-    if (tree.Count() == 0) {
-        return refused(RegionRefusal::WouldEmpty);
+    // Rounding an intersection point to the grid can leave a tiny loop wound
+    // against the ring it hangs from. A second pass keeping only positive
+    // winding drops it and moves no other vertex.
+    Clipper2Lib::Clipper64 cleaner;
+    cleaner.AddSubject({tree.Child(0)->Polygon()});
+    Clipper2Lib::PolyTree64 cleaned;
+    cleaner.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::Positive, cleaned, open);
+    refusal = classify(cleaned);
+    if (refusal != RegionRefusal::None) {
+        return refused(refusal);
     }
-    if (tree.Count() > 1) {
-        return refused(RegionRefusal::WouldSplit);
-    }
-    const Clipper2Lib::PolyPath64& outer = *tree.Child(0);
-    if (outer.Count() > 0) {
-        return refused(RegionRefusal::WouldMakeHole);
-    }
+
+    const Clipper2Lib::PolyPath64& outer = *cleaned.Child(0);
     if (isPinched(outer.Polygon())) {
         return refused(RegionRefusal::WouldSplit);
     }
@@ -184,7 +204,7 @@ PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance)
     }
 
     const Clipper2Lib::PathD simple = Clipper2Lib::SimplifyPath(path, tolerance, /*isClosedPath=*/true);
-    if (simple.size() < static_cast<std::size_t>(kMinPolygonVertices)) {
+    if (simple.size() < kMinPolygonVertices) {
         return ring;
     }
 
@@ -192,6 +212,9 @@ PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance)
     result.vertices.reserve(simple.size());
     for (const Clipper2Lib::PointD& p : simple) {
         result.vertices.push_back(PointF{p.x, p.y});
+    }
+    if (isSelfIntersecting(outline(AnnotationGeometry{result}))) {
+        return ring;
     }
     return result;
 }

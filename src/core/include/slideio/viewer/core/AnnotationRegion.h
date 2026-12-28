@@ -38,6 +38,9 @@ constexpr int kRegionPrecisionDecimals = 3;
 ///
 /// An empty `base` returns `stamp` itself. NoChange means the result is `base`
 /// after rounding.
+///
+/// A vertex lying exactly on another edge, or within the grid's rounding of
+/// one, may survive, and core::measure() then withholds the area.
 [[nodiscard]] RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp);
 
 /// `base` with `stamp` removed; the same rules as regionUnion. An empty `base`
@@ -51,7 +54,8 @@ constexpr int kRegionPrecisionDecimals = 3;
 
 /// `ring` with vertices closer than `tolerance` to the line through their
 /// neighbours removed. The remaining vertices are unchanged. Returns `ring`
-/// itself when fewer than kMinPolygonVertices would remain.
+/// itself when fewer than kMinPolygonVertices would remain or the result would
+/// cross itself, so a simple ring never becomes a self-intersecting one.
 [[nodiscard]] PolygonGeometry simplifiedRing(const PolygonGeometry& ring, double tolerance);
 
 } // namespace slideio::viewer::core
