@@ -54,6 +54,13 @@ struct CommandSpec
 
 using Handler = std::function<void(const QJsonObject& params, Responder respond)>;
 
+/// The path of the first key in `value` that `schema` does not name and forbids
+/// by `additionalProperties: false`, such as "channels[0].colour"; the check
+/// every request passes before its handler runs. `path` is where `value` is.
+/// Descends no deeper than the schema does.
+[[nodiscard]] std::optional<QString> unknownParameter(const QJsonObject& schema, const QJsonValue& value,
+                                                      const QString& path = {});
+
 /// The automation endpoint: newline-delimited JSON-RPC 2.0 over a local socket
 /// only this user can open, dispatched to registered commands on the thread the
 /// server lives in.

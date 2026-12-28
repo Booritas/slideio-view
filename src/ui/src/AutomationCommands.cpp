@@ -72,6 +72,13 @@ QJsonObject typeSchema(std::initializer_list<const char*> names)
     return {{QStringLiteral("type"), types}};
 }
 
+/// A key that a report carries and a client may send back with the rest of it.
+/// Of any type, since its value is not read.
+QJsonObject ignoredParamSchema(const QString& description)
+{
+    return {{QStringLiteral("description"), description}};
+}
+
 /// One parameter of a command. An undefined `fallback` means there is no default.
 QJsonObject paramSchema(const char* type, const QString& description,
                         const QJsonValue& fallback = QJsonValue(QJsonValue::Undefined))
@@ -946,6 +953,11 @@ QJsonObject channelPatchesSchema()
         QStringLiteral("Channel values shown as black and as full intensity, or \"auto\" for the detected ones."),
         {{QStringLiteral("min"), paramSchema("number", QStringLiteral("Value shown as black."))},
          {QStringLiteral("max"), paramSchema("number", QStringLiteral("Value shown at full intensity, above min."))}});
+    // Not among the required ones, which objectParamSchema() has listed already.
+    QJsonObject limits = range.value(QStringLiteral("properties")).toObject();
+    limits.insert(QStringLiteral("auto"),
+                  paramSchema("boolean", QStringLiteral("Ignored on input; the range given is applied.")));
+    range.insert(QStringLiteral("properties"), limits);
     // Either form: the keywords about properties do not constrain a string.
     range.insert(QStringLiteral("type"),
                  QJsonArray{QStringLiteral("object"), QStringLiteral("string")});
@@ -964,12 +976,43 @@ QJsonObject channelPatchesSchema()
              {QStringLiteral("intensity"),
               between(paramSchema("number", QStringLiteral("Brightness factor, from 0 to 4.")), 0,
                       kMaxChannelIntensity)},
-             {QStringLiteral("displayRange"), range}},
+             {QStringLiteral("displayRange"), range},
+             {QStringLiteral("name"), ignoredParamSchema(QStringLiteral("Ignored on input."))},
+             {QStringLiteral("dataType"), ignoredParamSchema(QStringLiteral("Ignored on input."))}},
             {QStringLiteral("index")}));
     return schema;
 }
 
 } // namespace
+
+QJsonObject channelsSetParamsSchema()
+{
+    return paramsSchema({{QStringLiteral("channels"), channelPatchesSchema()}}, {QStringLiteral("channels")});
+}
+
+QJsonObject layersSetParamsSchema()
+{
+    return paramsSchema(
+        {{QStringLiteral("id"), paramSchema("string", QStringLiteral("The layer's id, as listed by layers.list."))},
+         {QStringLiteral("visible"),
+          paramSchema("boolean", QStringLiteral("Whether the layer's annotations are drawn. Unchanged when "
+                                                "omitted."))},
+         {QStringLiteral("locked"),
+          paramSchema("boolean", QStringLiteral("Whether the layer's annotations are protected from editing. "
+                                                "Unchanged when omitted."))},
+         {QStringLiteral("opacity"),
+          paramSchema("number", QStringLiteral("Opacity of the layer, clamped to 0 to 1. Unchanged when omitted."))},
+         {QStringLiteral("name"), ignoredParamSchema(QStringLiteral("Ignored on input; a layer is not renamed."))},
+         {QStringLiteral("active"),
+          ignoredParamSchema(QStringLiteral("Ignored on input; use layers.set_active to choose the active layer."))},
+         {QStringLiteral("annotationCount"), ignoredParamSchema(QStringLiteral("Ignored on input."))}},
+        {QStringLiteral("id")});
+}
+
+QJsonObject resultsSetLayerParamsSchema()
+{
+    return resultsLayerPatchSchema();
+}
 
 static void registerViewer(app::AutomationServer& server, MainWindow& window)
 {
@@ -1276,7 +1319,7 @@ static void registerChannelCommands(app::AutomationServer& server, MainWindow& w
         {QStringLiteral("channels.set"),
          QStringLiteral("Changes the visibility, colour, intensity or display range of channels as the Channels panel "
                         "does, all of the changes or none; returns every channel as slide.describe lists them."),
-         paramsSchema({{QStringLiteral("channels"), channelPatchesSchema()}}, {QStringLiteral("channels")}),
+         channelsSetParamsSchema(),
          objectSchema({{QStringLiteral("channels"), typeSchema({"array"})}})},
         [&window](const QJsonObject& params, app::Responder respond) {
             if (const auto refusal = sceneRefusal(window)) {
@@ -1315,19 +1358,7 @@ static void registerLayerCommands(app::AutomationServer& server, MainWindow& win
         {QStringLiteral("layers.set"),
          QStringLiteral("Shows, hides, locks, unlocks or fades one annotation layer; the change is saved with the "
                         "scene's annotations unless they are open read-only; returns layers.list."),
-         paramsSchema(
-             {{QStringLiteral("id"),
-               paramSchema("string", QStringLiteral("The layer's id, as listed by layers.list."))},
-              {QStringLiteral("visible"),
-               paramSchema("boolean", QStringLiteral("Whether the layer's annotations are drawn. Unchanged when "
-                                                     "omitted."))},
-              {QStringLiteral("locked"),
-               paramSchema("boolean", QStringLiteral("Whether the layer's annotations are protected from editing. "
-                                                     "Unchanged when omitted."))},
-              {QStringLiteral("opacity"),
-               paramSchema("number", QStringLiteral("Opacity of the layer, clamped to 0 to 1. Unchanged when "
-                                                    "omitted."))}},
-             {QStringLiteral("id")}),
+         layersSetParamsSchema(),
          layersResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
             if (const auto refusal = annotationsRefusal(window)) {
@@ -1568,7 +1599,7 @@ static void registerResultsCommands(app::AutomationServer& server, MainWindow& w
         {QStringLiteral("results.set_layer"),
          QStringLiteral("Changes how one results layer is drawn, as the Results tab does; the settings are remembered "
                         "for the slide; returns results.describe."),
-         resultsLayerPatchSchema(), resultsResultSchema()},
+         resultsSetLayerParamsSchema(), resultsResultSchema()},
         [&window](const QJsonObject& params, app::Responder respond) {
             if (const auto refusal = resultsRefusal(window)) {
                 respond.error(*refusal);

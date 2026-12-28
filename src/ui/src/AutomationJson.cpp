@@ -142,7 +142,10 @@ std::optional<CommandError> patchChannel(core::ChannelInfo& channel, const QJson
     const QJsonObject limits = range.toObject();
     const std::optional<double> min = finiteNumber(limits.value(QStringLiteral("min")));
     const std::optional<double> max = finiteNumber(limits.value(QStringLiteral("max")));
-    if (!min || !max || *min >= *max) {
+    // The current range is taken back whatever it is: a channel of one value
+    // can report a min equal to its max.
+    const bool unchanged = min == channel.displayRange.displayMin && max == channel.displayRange.displayMax;
+    if (!min || !max || (*min >= *max && !unchanged)) {
         return invalidParam(QStringLiteral("displayRange"),
                             QStringLiteral("displayRange must be \"auto\" or {min, max} with min below max."));
     }

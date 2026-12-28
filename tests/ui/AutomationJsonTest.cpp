@@ -1,8 +1,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "slideio/viewer/ui/AutomationCommands.h"
 #include "slideio/viewer/ui/AutomationJson.h"
 
+#include "slideio/viewer/app/AutomationServer.h"
 #include "slideio/viewer/app/JsonRpc.h"
 #include "slideio/viewer/core/AnnotationGeometry.h"
 
@@ -451,6 +453,64 @@ TEST_CASE("applyChannelPatches refuses each malformed patch by field", "[Automat
     CHECK(errorOf(applyChannelPatches(channels, array(R"([{"index":-1}])"))).code == jsonrpc::kNotFound);
     CHECK(detailOf(errorOf(applyChannelPatches(channels, array(R"([{"index":10000000000}])"))))
           == "channel 10000000000");
+}
+
+// What a command reports can be sent back as it is. Each case runs the report
+// through the server's check of the command's own schema and then the reader.
+TEST_CASE("channels.set takes back a channel of slide.describe", "[AutomationJson]")
+{
+    std::vector<core::ChannelInfo> channels(2);
+    channels[0].name = "DAPI";
+    channels[0].dataType = core::DataType::UInt16;
+    channels[0].displayRange = {12.5, 4095.0, true};
+    channels[1].displayRange = {7.0, 7.0, false}; // a channel of one value
+    channels[1].visible = false;
+    const QJsonArray report = channelsJson(channels);
+    REQUIRE(report[0].toObject()["displayRange"].toObject()["auto"].toBool());
+
+    CHECK(slideio::viewer::app::unknownParameter(channelsSetParamsSchema(), QJsonObject{{"channels", report}})
+          == std::nullopt);
+    const auto patched = valueOf(applyChannelPatches(channels, report));
+    CHECK(patched[0].displayRange.displayMin == 12.5);
+    CHECK(patched[0].displayRange.displayMax == 4095.0);
+    CHECK(patched[0].userOverrideRange); // the range is applied, so it is no longer the automatic one
+    CHECK(patched[0].name == "DAPI");
+    CHECK(patched[1].displayRange.displayMin == 7.0);
+    CHECK_FALSE(patched[1].visible);
+
+    // The misspelt key next to an ignored one is still refused.
+    const auto misspelt = array(R"([{"index":0,"name":"x","displayRange":{"min":0,"max":1,"auto":true,"mx":2}}])");
+    CHECK(slideio::viewer::app::unknownParameter(channelsSetParamsSchema(), QJsonObject{{"channels", misspelt}})
+          == QString("channels[0].displayRange.mx"));
+}
+
+TEST_CASE("layers.set takes back a layer of layers.list", "[AutomationJson]")
+{
+    std::vector<core::AnnotationLayer> layers = core::defaultLayers();
+    layers[1].locked = true;
+    layers[1].opacity = 0.4;
+    QJsonObject report = layerJson(layers[1], 3, true);
+    CHECK(slideio::viewer::app::unknownParameter(layersSetParamsSchema(), report) == std::nullopt);
+    CHECK(valueOf(applyLayerPatch(layers, report)) == layers);
+
+    report["name"] = "Renamed"; // ignored, as the schema says
+    CHECK(valueOf(applyLayerPatch(layers, report)) == layers);
+}
+
+TEST_CASE("results.set_layer takes back a view of results.describe", "[AutomationJson]")
+{
+    core::ResultLayerInfo info;
+    info.name = "nuclei";
+    info.classes = {{"Tumor", 7}};
+    core::ResultsLayerView view;
+    view.fill = true;
+    view.hiddenClasses = {"Tumor", "", "dropped by a later run"};
+    QJsonObject params = resultsLayerJson(info, 1, view, false, {}, {0, 0, 255})["view"].toObject();
+    params["layer"] = 1;
+    CHECK(slideio::viewer::app::unknownParameter(resultsSetLayerParamsSchema(), params) == std::nullopt);
+    const auto patched = valueOf(applyResultsLayerPatch(view, info.classes, params));
+    CHECK(patched.fill);
+    CHECK(patched.hiddenClasses == view.hiddenClasses);
 }
 
 TEST_CASE("applyLayerPatch clamps opacity and refuses an unknown id", "[AutomationJson]")

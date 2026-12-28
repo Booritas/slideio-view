@@ -59,9 +59,8 @@ std::optional<QString> peerRefusal(const QLocalSocket& socket)
     return std::nullopt;
 }
 
-/// The path of the first key in `value` that `schema` does not name and forbids
-/// by `additionalProperties: false`, such as "channels[0].colour". Descends no
-/// deeper than the schema does.
+} // namespace
+
 std::optional<QString> unknownParameter(const QJsonObject& schema, const QJsonValue& value, const QString& path)
 {
     if (value.isObject()) {
@@ -92,8 +91,6 @@ std::optional<QString> unknownParameter(const QJsonObject& schema, const QJsonVa
     }
     return std::nullopt;
 }
-
-} // namespace
 
 struct Responder::State
 {
