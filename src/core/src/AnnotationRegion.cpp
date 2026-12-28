@@ -197,7 +197,10 @@ Clipper2Lib::PointInPolygonResult sideOf(const Clipper2Lib::Path64& loop, const 
     return Clipper2Lib::PointInPolygonResult::IsOn;
 }
 
-// False when one of the loops lies inside another, and so encloses an island.
+// For loops cut from one pinched path. False when one lies inside another, and
+// so encloses an island. False too, on purpose, when one has every vertex on
+// another: it is then unknown which side it is on, but three or more touches
+// with one ring leave a part of the region joined only at points either way.
 bool areSideBySide(const Clipper2Lib::Paths64& loops)
 {
     for (std::size_t i = 0; i < loops.size(); ++i) {
@@ -264,6 +267,83 @@ RegionRefusal readTree(const Clipper2Lib::PolyTree64& tree, GridRings& rings)
     return RegionRefusal::None;
 }
 
+// `subject` with `clip` applied, read as one outer ring and its holes, or why
+// the result is not one piece.
+RegionRefusal resolve(Clipper2Lib::ClipType operation, const GridRings& subject, const Clipper2Lib::Paths64& clip,
+                      GridRings& result)
+{
+    Clipper2Lib::Clipper64 clipper;
+    // Under even-odd, a ring inside the outer one is a hole.
+    clipper.AddSubject({subject.outer});
+    clipper.AddSubject(subject.holes);
+    clipper.AddClip(clip);
+
+    // A tree rather than a list of paths, so a hole is told from a second
+    // piece by nesting and not inferred from orientation.
+    Clipper2Lib::PolyTree64 tree;
+    Clipper2Lib::Paths64 open;
+    clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
+    return readTree(tree, result);
+}
+
+RingSet fromGrid(const GridRings& grid)
+{
+    RingSet rings{fromGrid(grid.outer), {}};
+    rings.holes.reserve(grid.holes.size());
+    for (const Clipper2Lib::Path64& hole : grid.holes) {
+        rings.holes.push_back(fromGrid(hole));
+    }
+    return rings;
+}
+
+bool anyVertexOn(const Clipper2Lib::Path64& path, const Clipper2Lib::Path64& ring)
+{
+    const Clipper2Lib::Rect64 bounds = Clipper2Lib::GetBounds(ring);
+    return std::any_of(path.begin(), path.end(), [&](const Clipper2Lib::Point64& p) {
+        return p.x >= bounds.left && p.x <= bounds.right && p.y >= bounds.top && p.y <= bounds.bottom
+            && Clipper2Lib::PointInPolygon(p, ring) == Clipper2Lib::PointInPolygonResult::IsOn;
+    });
+}
+
+// Whether any two of the rings touch, at a vertex of either.
+bool hasTouchingRings(const GridRings& rings)
+{
+    for (std::size_t i = 0; i < rings.holes.size(); ++i) {
+        const Clipper2Lib::Path64& hole = rings.holes[i];
+        if (anyVertexOn(hole, rings.outer) || anyVertexOn(rings.outer, hole)) {
+            return true;
+        }
+        for (std::size_t j = 0; j < rings.holes.size(); ++j) {
+            if (i != j && anyVertexOn(hole, rings.holes[j])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Whether measure() gives the rings an area.
+bool isMeasurable(const RingSet& rings)
+{
+    return !isSelfIntersecting(outline(normalizedRegion(rings.outer, rings.holes)))
+        && ringsNested(rings.outer, rings.holes);
+}
+
+// Whether a result may be stored: it has an area, and Clipper reads it back as
+// the same rings. Touching rings that enclose a part of the region between them
+// leave it hanging on by points, and Clipper may return that shape once as an
+// outer ring with a hole and the next time as two parts, so that every later
+// stamp on it would be refused. Rings that do not touch have only one reading.
+bool isStable(const GridRings& grid, const RingSet& rings)
+{
+    if (!hasTouchingRings(grid)) {
+        return true;
+    }
+    GridRings again;
+    return isMeasurable(rings)
+        && resolve(Clipper2Lib::ClipType::Union, grid, {}, again) == RegionRefusal::None && sameRings(again, grid);
+}
+
 RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const PolygonGeometry& stamp)
 {
     GridRings before{toGrid(base.outer), {}};
@@ -272,19 +352,9 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const P
         before.holes.push_back(toGrid(hole));
     }
 
-    Clipper2Lib::Clipper64 clipper;
-    // Under even-odd, a ring inside the outer one is a hole.
-    clipper.AddSubject({before.outer});
-    clipper.AddSubject(before.holes);
-    clipper.AddClip({toGrid(stamp.vertices)});
-
-    // A tree rather than a list of paths, so a hole is told from a second
-    // piece by nesting and not inferred from orientation.
-    Clipper2Lib::PolyTree64 tree;
-    Clipper2Lib::Paths64 open;
-    clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
     GridRings after;
-    if (const RegionRefusal refusal = readTree(tree, after); refusal != RegionRefusal::None) {
+    if (const RegionRefusal refusal = resolve(operation, before, {toGrid(stamp.vertices)}, after);
+        refusal != RegionRefusal::None) {
         return refused(refusal);
     }
 
@@ -296,10 +366,9 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const RingSet& base, const P
         return refused(RegionRefusal::NoChange);
     }
 
-    RingSet rings{fromGrid(after.outer), {}};
-    rings.holes.reserve(after.holes.size());
-    for (const Clipper2Lib::Path64& hole : after.holes) {
-        rings.holes.push_back(fromGrid(hole));
+    RingSet rings = fromGrid(after);
+    if (!isStable(after, rings)) {
+        return refused(RegionRefusal::WouldSplit);
     }
     return RegionEdit{std::move(rings), RegionRefusal::None};
 }
@@ -386,9 +455,7 @@ RingSet simplifiedRings(const RingSet& rings, double tolerance)
     }
     // Each ring is sound by itself; together they may not be, and measure()
     // would then withhold an area the input had.
-    if (!result.holes.empty()
-        && (isSelfIntersecting(outline(normalizedRegion(result.outer, result.holes)))
-            || !ringsNested(result.outer, result.holes))) {
+    if (!result.holes.empty() && !isMeasurable(result)) {
         return rings;
     }
     return result;

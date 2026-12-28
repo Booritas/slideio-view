@@ -42,9 +42,13 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// vertices. Start vertices, windings and the order of the holes may differ
 /// from `base`.
 ///
-/// Rings may share a vertex: a hole touching the outer ring or another hole
-/// comes back as a ring of its own. Two parts of the region that meet only at
-/// a point are two pieces, and so is an island inside a hole: WouldSplit.
+/// A hole may touch the outer ring or another hole, at a vertex or at a point
+/// along an edge, and comes back as a ring of its own. A result with such a
+/// touch is accepted only when it is stable: core::measure() gives it an area,
+/// and resolving it again without a stamp gives the same rings, so that a later
+/// stamp that misses it is NoChange. Otherwise it is WouldSplit, as are an
+/// island inside a hole and parts of the region that meet only at points --
+/// except where touching holes join the parts and the result is stable.
 ///
 /// A `base` with an empty outer ring returns `stamp` itself. NoChange means the
 /// result is `base` after rounding, its holes in any order.
@@ -59,7 +63,8 @@ constexpr double kMaxRegionCoordinate = 1e12;
 /// kMaxRegionCoordinate; otherwise the edit is NoChange.
 [[nodiscard]] RegionEdit regionUnion(const RingSet& base, const PolygonGeometry& stamp);
 
-/// `base` with `stamp` removed; the same rules as regionUnion. A `base`
+/// `base` with `stamp` removed; the same rules as regionUnion, the
+/// stability of touching rings included. A `base`
 /// with an empty outer ring is NoChange.
 [[nodiscard]] RegionEdit regionDifference(const RingSet& base, const PolygonGeometry& stamp);
 
