@@ -23,7 +23,9 @@ namespace slideio::viewer::core
 //    an older header has no such field and is a miss.
 // 5: extern/slideio moved to 1ddadb4c (TIFF/OME-TIFF resolution-unit fixes,
 //    ImageDriverManager::initialize guarded by call_once).
-constexpr int kBuiltLevelCacheFormatVersion = 5;
+// 6: extern/slideio moved to 7c8be4d4 (a TIFF directory without
+//    SamplesPerPixel has one sample per pixel).
+constexpr int kBuiltLevelCacheFormatVersion = 6;
 constexpr int64_t kCacheTemporaryMaxAgeSeconds = 86400;
 
 /// Everything that decides whether a stored build may stand in for a fresh one.
