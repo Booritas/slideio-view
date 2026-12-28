@@ -11,6 +11,24 @@ Release and refuses to publish a version that has none.
 
 ## [Unreleased]
 
+### Added
+
+- **Automation.** Programs that you run on the same computer can control the
+  viewer: open slides, move the view, take snapshots, change channels and
+  annotation layers, read annotations and show processing results. The protocol
+  is described in `docs/automation-protocol.md`.
+- A Python client for it, `slideio_viewer`, in `python/`.
+- An MCP server, `slideio-viewer-mcp`, that offers the viewer's commands to an AI
+  agent. Snapshots may contain patient data and go to the agent's model endpoint.
+- Preferences > Automation: *Allow local automation clients*, on by default, and
+  *Disconnect clients*.
+- The status bar shows how many automation clients are connected.
+
+### Changed
+
+- The viewer now uses Qt Network, for a local pipe or socket only. The Windows
+  package contains `Qt6Network.dll`, and the packaging check requires it.
+
 ## [0.3.0] - 2026-11-14
 
 ### Added

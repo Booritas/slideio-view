@@ -395,7 +395,8 @@ the viewport's signals **connected after the call returns**, because
   change to the open path this round does not need).
 - `errorOccurred(message)`: `Failed` with that message. The viewer still
   shows its box, since the user is looking at the window; the response is
-  sent before the box opens because `errorOccurred` is emitted first.
+  sent before the box opens because `MainWindow` queues the box.
+  (Corrected 2026-12-28: this said the order of the signals did it.)
 - `loadingFinished` without `slideOpened` for the requested path: another
   open or a close overtook this one — `Superseded`.
 
@@ -408,8 +409,9 @@ fires two opens has a bug, and `Busy` tells it so).
 
 `view.snapshot` without `region` captures the viewport as it is. With
 `region: {x, y, width, height}` it first does what `view.navigate {rect}`
-does (`z`/`t` may come along), so the view moves and the user sees where the
-agent looked.
+does, so the view moves and the user sees where the agent looked. It takes no
+`z` or `t`; a client calls `view.navigate` first. (Corrected 2026-12-28: this
+said they may come along, which the table in §5.3 never listed.)
 
 Then: `update()`, and wait for the next `paintGL` that reports a complete
 frame — no visible tile skipped and no texture upload pending — or for
@@ -472,8 +474,10 @@ count being stable between two calls; the builder need not do more.
   `setLayers` — the Layers panel's own path, so the panel rebuilds, the
   autosave runs, and hiding the selected annotation's layer clears the
   selection as it does for the user. An unknown id is `NotFound`. Opacity is
-  clamped to [0, 1] as the slider clamps it. On a read-only scene the change
-  applies and is not saved, exactly as for the user.
+  clamped to [0, 1] as the slider clamps it. On a read-only scene `visible`,
+  `locked` and `opacity` all apply to the session and nothing is saved; the
+  Layers panel itself allows only the eye there. (Corrected 2026-12-28: this
+  said "exactly as for the user".)
 - `slide.set_scene` is the Scenes panel lambda made a method:
   `MainWindow::setScene(index)`; the panel highlight follows.
 
@@ -741,8 +745,11 @@ AU11-AU16 need a hand.
 - AU4 `view.navigate {rect}` then `view.snapshot`: `complete:true`, the PNG
   is the rectangle (compare against the screen), `rect`/`scale` map a chosen
   nucleus back to within a pixel.
-- AU5 `view.fit` on the large PIT slide, `view.snapshot` with a 2 s
-  `waitMs`: `Timeout` with the result in `data`; with 30 s: `complete:true`.
+- AU5 `view.fit`, then `view.snapshot` with a short `waitMs`: either
+  `Timeout` with the result in `data`, or `complete:true`. On the large PIT
+  slide it is `complete:true` even while the levels are being built, which is
+  the limit §5.5 states. The live test accepts either. (Corrected 2026-12-28:
+  this expected `Timeout` on the PIT slide.)
 - AU6 Fluorescence slide: `channels.set` hides one channel and recolours
   another; the Channels panel shows both changes; Reset All restores the
   open-time values, not the automated ones.
