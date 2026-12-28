@@ -67,6 +67,7 @@ add_executable(slideio-viewer-app-tests
     app/AnnotationEditingTest.cpp
     app/WorkspaceSwitchTest.cpp
     app/ResultsOverlayServiceTest.cpp
+    app/JsonRpcTest.cpp
 )
 
 target_link_libraries(slideio-viewer-app-tests
