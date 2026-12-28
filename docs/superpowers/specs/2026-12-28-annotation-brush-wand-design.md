@@ -180,6 +180,12 @@ grid step of it, can survive in the result. `core::isSelfIntersecting` counts
 that as a crossing, so `core::measure()` withholds the area of such a polygon
 until it is edited again. It is rare and was accepted.
 
+**Known limit: long strokes and large rings.** Every stamp runs Clipper over the
+whole ring, which grows with the stroke, so a stroke's cost grows roughly with
+the square of its length. AS18 found a stroke ending at 1024 vertices
+acceptable; nothing larger was tried. An edited ring is never simplified (§5.3),
+and an imported one can be far larger than that.
+
 ### 5.2 The brush stamp
 
 A stroke is a sequence of cursor samples; the stamp between two consecutive
@@ -235,6 +241,8 @@ existing `annotationEditBlocked` signal:
 - `WouldSplit` while adding: "That does not touch the selected shape; a shape
   is one piece." A Shift stroke begun outside the shape drops its stamps until
   one touches it, so the shape grows only from the point of contact.
+- `WouldSplit` on a new shape, as when a wand drag's next sample does not reach
+  the region so far: "That stroke would leave the shape in two pieces."
 
 One refusal comes at the press, not at a stamp. When the selected polygon
 crosses itself and the press is inside it, or Shift, Alt or Ctrl is held:
@@ -422,6 +430,20 @@ restamped and nothing is pushed; else `pushGeometryCommand(id, original,
 been painted defers the commit until that request is served or dropped. The release's click-selection block must not run for a
 `RegionStroke` release, or a short brush click would re-select whatever was
 under it after creating the disc.
+
+A wand click that is released but not yet served is a completed click, so focus
+loss, a tool change, a slide close and the next press serve it before they
+commit, by rendering the frame at once (`finishRegionStroke`). At a slide close
+that runs before anything of the slide is torn down. Two exits drop it: Escape,
+which discards the stroke anyway, and hiding or locking the edited shape's
+layer, because the layer no longer accepts the edit when the viewport hears of
+it. With the button still down a waiting sample is dropped and the stroke
+commits what it has.
+
+The end of a stroke, its undo and its redo, and Escape also emit
+`AnnotationModel::annotationEditCompleted`, on which the properties panel tests
+the outline for self-intersection again. A stamp does not: the test is quadratic
+in the vertices.
 
 A brush stroke that never produced a ring (every stamp refused, or Alt on a
 `Refused` target) ends with no annotation and no undo step.
@@ -769,10 +791,15 @@ Settled while building; each says what it costs.
 11. **A new-shape press the active layer refuses pans after the message**, as the
     other drawing tools do.
 12. **A wand press while the previous request is pending renders a frame at
-    once** (`grabFramebuffer()`), so the first click is not lost. Reading the
+    once** (`grabFramebuffer()`), so the first click is not lost, and so do the
+    exits named in §7.4. Reading the
     last frame instead would have sampled the painted annotations.
 13. **A failed read-back is logged and stamps nothing**, and the rounding at a
     device pixel ratio of 1.5 is pinned by tests.
+14. **The overlay is painted with the slide panned out of view too.** The brush
+    hides the system pointer there, and a stroke must show what it will commit.
+    Refusing the stroke instead would have made the brush the one drawing tool
+    that does not work there.
 
 Two behaviours follow the spec as written and are recorded for the owner, who
 can overrule either:
