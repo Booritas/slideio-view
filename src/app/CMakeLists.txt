@@ -12,6 +12,7 @@ add_library(slideio-viewer-app STATIC
     src/WorkspaceSwitch.cpp
     src/ResultsOverlayService.cpp
     src/JsonRpc.cpp
+    src/AutomationInstanceFile.cpp
     # Listed so AUTOMOC runs moc on them: it does not scan headers that live in a
     # different directory from their .cpp.
     include/slideio/viewer/app/AnnotationModel.h
