@@ -319,11 +319,16 @@ ui, beside `AnnotationInteraction`, and are tested.
 
 ```cpp
 enum class StrokeTarget { NewShape, EditSelected, Refused };
-struct StrokeTargetDecision { StrokeTarget target; QString refusal; };
+struct StrokeTargetDecision
+{
+    StrokeTarget target = StrokeTarget::NewShape;
+    QString refusal;               // empty unless refused
+    bool pansWhenRefused = false;  // true only for a layer's refusal
+};
 
-StrokeTargetDecision regionStrokeTarget(const std::optional<core::Annotation>& selected,
+StrokeTargetDecision regionStrokeTarget(const core::Annotation* selected,
                                         bool pressInsideSelected,
-                                        bool selectedLayerBlocked,
+                                        const QString& selectedLayerRefusal,
                                         Qt::KeyboardModifiers mods);
 ```
 
@@ -343,7 +348,8 @@ StrokeTargetDecision regionStrokeTarget(const std::optional<core::Annotation>& s
   `Refused` with "Hold Alt or Ctrl over the selected polygon to erase from
   it."
 - A target on a locked or hidden layer is `Refused` through the existing
-  `lockRefusal` text.
+  `lockRefusal` text, and the press pans (`pansWhenRefused`). The other
+  refusals, and a read-only slide, show their message and start nothing.
 - Otherwise `NewShape`, which asks `activeLayerRefusal()` as every creation
   does (a hidden or locked active layer converts the press to a pan, exactly
   as the other tools at `mousePressEvent`).
@@ -401,6 +407,7 @@ written down here before the code:
 | Escape | discard | `restore(original)`, no undo step |
 | tool change | commit | commit |
 | slide close | commit, ahead of `aboutToCloseSlide` beside `commitTextEditing()` so the flush sees it | commit, same place |
+| the edited shape's layer hidden or locked | not affected; the commit asks the active layer again | commit |
 | Undo/Redo mid-stroke | ignored (`isDragInFlight()` covers the new owner) | ignored |
 
 Commit of `NewShape`: simplify (§5.3); refuse below `kMinPolygonVertices`
@@ -450,8 +457,8 @@ tolerance by ±5, and the status bar shows "Brush: 40 px" / "Wand tolerance:
 wheel still does. The wheel rather than `[`/`]` because those keys are
 AltGr+8/9 on a German layout and Qt reports AltGr as Ctrl+Alt on Windows, so a
 bare bracket shortcut is unreachable for a DE user; `Ctrl++`/`Ctrl+-` are the
-zoom keys. `ui::regionSettingStep(tool, wheelSteps, current)` is the pure
-rule. Global preferences, not on the undo stack, read by
+zoom keys. `ui::steppedBrushDiameter(current, wheelSteps)` and
+`ui::steppedWandTolerance(current, wheelSteps)` are the pure rules. Global preferences, not on the undo stack, read by
 `ui::AnnotationSettings` like the user name. Ctrl is also the subtract
 modifier (§7.1), so a user erasing with Ctrl held who scrolls resizes the
 brush; the stroke's radius is fixed at the press (§7.3), so the change applies
@@ -504,7 +511,7 @@ to Pan with the others, and both get the user-name gate of
 - `brushRadiusSlide` at three scales; `wandWindow` clamping at each corner
   and on a viewport smaller than the window.
 - `regionStrokeTarget` treats Ctrl exactly as Alt.
-- `regionSettingStep`: 20% steps and clamping for the brush, ±5 and clamping
+- `steppedBrushDiameter` and `steppedWandTolerance`: 20% steps and clamping for the brush, ±5 and clamping
   for the wand, for positive and negative wheel steps.
 - `overlayNeedsPainting` with the brush cursor condition.
 
@@ -554,7 +561,9 @@ Run against the installed build on `JP2K-33003-1.svs`:
 ### Results, 2026-12-28
 
 Run against the installed build of f286bc8 on `JP2K-33003-1.svs`, driven with
-synthetic input. **28 of 30 pass, 1 fails (AS29), 1 is partly run (AS22).**
+synthetic input. **29 of 30 pass, 1 is partly run (AS22).** AS29 failed on that
+build and passed the same day on 60d41cc, the fix for it. The pan in AS13 and
+AS19 was also measured on 60d41cc.
 Checks AS16 to AS29 were added from the task reviews. Vertex counts and areas
 are read from the annotation file, in level-0 pixels.
 
@@ -613,8 +622,9 @@ throughout.
   and a drag created nothing.
 - **AS13 pass.** "Layer Diagnostic is locked" was shown and nothing changed, for
   a new stroke and for brush, Ctrl+brush and wand inside a polygon on the locked
-  layer. With that layer open and a different, locked layer active, the polygon
-  could be edited.
+  layer. The brush press panned: a 100 px sideways drag begun outside any shape
+  moved the slide's left edge by 100 px. With that layer open and a different,
+  locked layer active, the polygon could be edited.
 - **AS14 pass.** The GeoJSON ring had 96 positions for 95 vertices. Imported
   into the emptied scene, all three annotations came back with equal ids and
   equal geometry. The CSV row had `area_px2` 27569425.38, the file's own area.
@@ -631,8 +641,12 @@ throughout.
 - **AS18 Long stroke: pass.** A stroke of about 500 moves in 2 s over a
   594-vertex polygon, ending at 1024 vertices, was fully drawn when the last
   move had been sent.
-- **AS19 Refused press on a locked layer: pass.** The press pans after the
-  message both for a new stroke and inside a polygon on the locked layer.
+- **AS19 Refused press on a locked layer: pass.** A 100 px sideways drag moved
+  the slide's left edge by 100 px, after the message, for a new stroke, for one
+  inside the selected polygon on the locked layer, and for a Ctrl stroke there.
+  The polygon's vertices were unchanged. A Ctrl drag away from the polygon,
+  refused with "Hold Alt or Ctrl over the selected polygon to erase from it.",
+  moved the slide by 0 px.
 - **AS20 Wand at 150%: pass.** Run with `QT_SCALE_FACTOR=1.5`, not a Windows
   display setting. Contours followed the slide's edge and the pale central area
   they were clicked on, near the top, the middle and the bottom of the view.
@@ -657,12 +671,14 @@ throughout.
 - **AS28 Ctrl+wheel during a stroke: pass.** The stroke and its circle kept
   their width, and the circle took the new size after the release. Zooming with
   the plain wheel during a stroke was not tried.
-- **AS29 Dashed circle while Alt or Ctrl is held (§8): FAIL, cosmetic.** Pressing
-  the key leaves the circle solid, and releasing it leaves the circle dashed,
-  until the pointer next moves. What the stroke does is right. The likely cause
-  is that the repaint reads `QGuiApplication::keyboardModifiers()`, which does
-  not yet include the key being pressed or released. A real keyboard repeats a
-  held key, which should correct the press after a moment but not the release.
+- **AS29 Dashed circle while Alt or Ctrl is held (§8): pass on 60d41cc.** With
+  the pointer still, the circle was dashed in a capture 0.12 s after Alt went
+  down and solid 0.12 s after it came up; the same with Ctrl. After Alt+Tab to
+  another window and Alt+Tab back, the pointer never moving, it was solid both
+  times. On f286bc8 this failed: the circle changed only at the next pointer
+  move after the key, because the repaint read
+  `QGuiApplication::keyboardModifiers()`, which during a modifier's own key
+  event still holds the state from before it.
 
 ## 12. Everywhere else
 
@@ -685,8 +701,8 @@ throughout.
 
 ## 13. Left to the builder
 
-- Clipper2's exact API for EvenOdd union on `PathsD` and for `SimplifyPath`
-  (`Clipper2Lib::Union`, `Difference`, `SimplifyPaths`); check whether the
+- Clipper2's exact API for EvenOdd union, settled as `Clipper64` on the 10⁶ grid
+  of §5.1, and for `SimplifyPath`; check whether the
   Conan package exports `clipper2::clipper2` or separate `Clipper2Z` targets
   and link the plain one.
 - The `glReadPixels` call's pixel-store state (`GL_PACK_ALIGNMENT` 1) and
