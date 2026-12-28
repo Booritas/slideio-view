@@ -524,16 +524,54 @@ bool sameRing(const Ring& a, const Ring& b)
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), samePoint);
 }
 
-/// Which side of `ring` the ring `inner` is on, by its first vertex off
-/// `ring`'s boundary; nullopt when every vertex is on it.
-std::optional<bool> liesInside(const Ring& inner, const Ring& ring)
+enum class RingSide
 {
-    for (const PointF& vertex : inner) {
-        if (!nearPath(ring, true, vertex, 0.0)) {
-            return insideRing(ring, vertex);
-        }
+    Inside,
+    Boundary,
+    Outside,
+};
+
+RingSide sideOf(const Ring& ring, PointF point)
+{
+    if (nearPath(ring, true, point, 0.0)) {
+        return RingSide::Boundary;
     }
-    return std::nullopt;
+    return insideRing(ring, point) ? RingSide::Inside : RingSide::Outside;
+}
+
+/// Where `path` goes relative to `ring`: each vertex's side, and for an edge
+/// with both ends on the boundary its midpoint's, since the ends of such an
+/// edge do not say which way it runs.
+struct RingSides
+{
+    bool anyVertexInside = false;
+    bool anyInside = false;
+    bool anyOutside = false;
+};
+
+RingSides sidesOf(const Ring& path, const Ring& ring)
+{
+    RingSides sides;
+    if (path.empty()) {
+        return sides;
+    }
+    const auto note = [&sides](RingSide side) {
+        sides.anyInside = sides.anyInside || side == RingSide::Inside;
+        sides.anyOutside = sides.anyOutside || side == RingSide::Outside;
+    };
+    PointF previous = path.back();
+    RingSide previousSide = sideOf(ring, previous);
+    for (const PointF& vertex : path) {
+        const RingSide side = sideOf(ring, vertex);
+        note(side);
+        sides.anyVertexInside = sides.anyVertexInside || side == RingSide::Inside;
+        if (side == RingSide::Boundary && previousSide == RingSide::Boundary) {
+            note(sideOf(ring, PointF{(previous.x + vertex.x) / 2.0, (previous.y + vertex.y) / 2.0}));
+        }
+        previous = vertex;
+        previousSide = side;
+    }
+    return sides;
 }
 
 } // namespace
@@ -620,13 +658,12 @@ bool sameRingSet(const RingSet& a, const RingSet& b)
 bool ringsNested(const Ring& outer, const std::vector<Ring>& holes)
 {
     for (std::size_t i = 0; i < holes.size(); ++i) {
-        // An undecidable hole fails both tests: it is not known to be inside
-        // the outer ring, nor known to be outside another hole.
-        if (!liesInside(holes[i], outer).value_or(false)) {
+        const RingSides inOuter = sidesOf(holes[i], outer);
+        if (inOuter.anyOutside || !inOuter.anyVertexInside) {
             return false;
         }
         for (std::size_t j = 0; j < holes.size(); ++j) {
-            if (j != i && liesInside(holes[i], holes[j]).value_or(true)) {
+            if (j != i && sidesOf(holes[i], holes[j]).anyInside) {
                 return false;
             }
         }

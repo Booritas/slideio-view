@@ -690,6 +690,18 @@ TEST_CASE("a hole crossing the outer ring withholds the area", "[core][Annotatio
     CHECK(metrics.selfIntersecting);
 }
 
+TEST_CASE("a hole leaving the outer ring through its own vertices withholds the area",
+          "[core][AnnotationMeasurement][Region]")
+{
+    // No edges cross properly: the hole passes the right edge at (10, 4) and (10, 6).
+    for (const core::Ring& hole : {core::Ring{{8.0, 5.0}, {10.0, 4.0}, {12.0, 5.0}, {10.0, 6.0}},
+                                   core::Ring{{12.0, 5.0}, {10.0, 6.0}, {8.0, 5.0}, {10.0, 4.0}}}) {
+        const core::ShapeMetrics metrics = core::measure(holedBy({hole}), core::PixelSize{});
+        CHECK_FALSE(metrics.area.has_value());
+        CHECK(metrics.selfIntersecting);
+    }
+}
+
 TEST_CASE("a hole outside the outer ring withholds the area", "[core][AnnotationMeasurement][Region]")
 {
     const core::ShapeMetrics metrics = core::measure(holedBy({square(20.0, 20.0, 2.0)}), core::PixelSize{});
@@ -703,6 +715,9 @@ TEST_CASE("segments of different rings sharing an endpoint are not an intersecti
     const core::Ring outer = square(0.0, 0.0, 10.0);
     // Exactly one shared vertex, (0, 0).
     CHECK_FALSE(core::isSelfIntersecting(core::Outline{{outer, core::Ring{{0.0, 0.0}, {4.0, 2.0}, {2.0, 4.0}}}, true}));
+    // A vertex on the middle of the left edge.
+    CHECK_FALSE(core::isSelfIntersecting(
+        core::Outline{{outer, core::Ring{{0.0, 5.0}, {2.0, 3.0}, {4.0, 5.0}, {2.0, 7.0}}}, true}));
     // A proper crossing of the right edge.
     CHECK(core::isSelfIntersecting(core::Outline{{outer, square(9.0, 4.0, 2.0)}, true}));
     // The hole's left edge lies along the outer's left edge.

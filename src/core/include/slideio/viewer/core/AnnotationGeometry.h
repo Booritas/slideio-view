@@ -275,10 +275,14 @@ struct RingSet
 
 /// True when every hole lies inside `outer` and inside no other hole.
 ///
-/// A hole is inside a ring when its first vertex that is NOT on that ring's
-/// boundary is inside it, even-odd: rings may touch, and a vertex on the
-/// boundary says nothing about which side the hole is on. A hole whose every
-/// vertex is on the boundary is degenerate and fails.
+/// Rings may touch, so a vertex exactly on a boundary is allowed anywhere. Of
+/// each hole:
+/// - every vertex is inside `outer` or on its boundary, and at least one is
+///   strictly inside -- a hole entirely on the boundary is degenerate;
+/// - an edge joining two vertices on the outer boundary has its midpoint
+///   inside or on it, or it would cut across a concave notch;
+/// - no vertex, and no midpoint of an edge joining two vertices on another
+///   hole's boundary, is strictly inside that other hole.
 ///
 /// Says nothing about edges that cross; isSelfIntersecting() does.
 [[nodiscard]] bool ringsNested(const Ring& outer, const std::vector<Ring>& holes);
