@@ -1,8 +1,11 @@
 #include "slideio/viewer/ui/AnnotationSettings.h"
 
+#include "slideio/viewer/ui/AnnotationRegionInteraction.h"
 #include "slideio/viewer/ui/AppPaths.h"
 
 #include <QSettings>
+
+#include <algorithm>
 
 namespace slideio::viewer::ui
 {
@@ -12,6 +15,17 @@ namespace
 
 constexpr const char* kWorkspaceKey = "annotations/workspaceDirectory";
 constexpr const char* kUserNameKey = "annotations/userName";
+constexpr const char* kBrushDiameterKey = "annotations/brushDiameterPx";
+constexpr const char* kWandToleranceKey = "annotations/wandTolerance";
+
+/// A missing or non-numeric value is the default, not the 0 toInt() would
+/// give, which would clamp to the minimum.
+int storedInt(const QSettings& settings, const char* key, int fallback, int minimum, int maximum)
+{
+    bool ok = false;
+    const int value = settings.value(key).toInt(&ok);
+    return ok ? std::clamp(value, minimum, maximum) : fallback;
+}
 
 } // namespace
 
@@ -76,6 +90,29 @@ void AnnotationSettings::setUserName(const QString& name)
 bool AnnotationSettings::hasUserName() const
 {
     return !userName().isEmpty();
+}
+
+int AnnotationSettings::brushDiameterPx() const
+{
+    return storedInt(*m_settings, kBrushDiameterKey, kDefaultBrushDiameterPx, kBrushDiameterMinPx,
+                     kBrushDiameterMaxPx);
+}
+
+void AnnotationSettings::setBrushDiameterPx(int diameterPx)
+{
+    m_settings->setValue(kBrushDiameterKey, std::clamp(diameterPx, kBrushDiameterMinPx, kBrushDiameterMaxPx));
+    m_settings->sync();
+}
+
+int AnnotationSettings::wandTolerance() const
+{
+    return storedInt(*m_settings, kWandToleranceKey, kDefaultWandTolerance, kWandToleranceMin, kWandToleranceMax);
+}
+
+void AnnotationSettings::setWandTolerance(int tolerance)
+{
+    m_settings->setValue(kWandToleranceKey, std::clamp(tolerance, kWandToleranceMin, kWandToleranceMax));
+    m_settings->sync();
 }
 
 } // namespace slideio::viewer::ui

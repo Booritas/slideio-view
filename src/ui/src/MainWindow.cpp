@@ -2395,7 +2395,8 @@ bool MainWindow::Impl::openPreferences()
     // This instance's copy, not the shared store, which another instance may
     // have changed since (spec §5.1).
     PreferencesDialog dialog(annotationSettings->workspaceDirectory(),
-                             annotationSettings->userName(), currentCategories, builtLevelCacheSettings, owner);
+                             annotationSettings->userName(), currentCategories, builtLevelCacheSettings,
+                             annotationSettings->brushDiameterPx(), annotationSettings->wandTolerance(), owner);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -2413,6 +2414,11 @@ bool MainWindow::Impl::openPreferences()
 
     annotationSettings->setUserName(dialog.userName());
     annotations->setDefaultAuthor(annotationSettings->userName().toStdString());
+
+    annotationSettings->setBrushDiameterPx(dialog.brushDiameterPx());
+    annotationSettings->setWandTolerance(dialog.wandTolerance());
+    viewportWidget->setBrushDiameterPx(annotationSettings->brushDiameterPx());
+    viewportWidget->setWandTolerance(annotationSettings->wandTolerance());
 
     // Before the workspace switch below, which can return early.
     // Written only when edited: the store is shared, and this instance's copy
@@ -3573,6 +3579,8 @@ MainWindow::MainWindow(QWidget* parent)
     // that main() sets before this window is built.
     m_impl->annotationSettings = std::make_unique<AnnotationSettings>();
     m_impl->annotations->setDefaultAuthor(m_impl->annotationSettings->userName().toStdString());
+    m_impl->viewportWidget->setBrushDiameterPx(m_impl->annotationSettings->brushDiameterPx());
+    m_impl->viewportWidget->setWandTolerance(m_impl->annotationSettings->wandTolerance());
     m_impl->buildAnnotationPersistence();
 
     m_impl->annotationListPanel->setAnnotationModel(m_impl->annotations.get());

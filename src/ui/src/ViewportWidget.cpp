@@ -1,4 +1,5 @@
 #include "slideio/viewer/ui/ViewportWidget.h"
+#include "slideio/viewer/ui/AnnotationRegionInteraction.h"
 #include "slideio/viewer/ui/PathDisplay.h"
 #include "slideio/viewer/ui/ViewportController.h"
 #include "slideio/viewer/ui/AnnotationShapeName.h"
@@ -1825,6 +1826,10 @@ struct ViewportWidget::Impl
         }
         return box;
     }
+
+    // Brush and wand settings, in screen pixels and colour levels.
+    int brushDiameterPx = kDefaultBrushDiameterPx;
+    int wandTolerance = kDefaultWandTolerance;
 
     core::PointF drawAnchorSlide;
     core::PointF drawCurrentSlide;
@@ -3896,6 +3901,18 @@ QString ViewportWidget::activeLayerRefusal() const
 void ViewportWidget::setCalibration(const core::Calibration& calibration)
 {
     m_impl->calibration = calibration;
+    update();
+}
+
+void ViewportWidget::setBrushDiameterPx(int diameterPx)
+{
+    m_impl->brushDiameterPx = std::clamp(diameterPx, kBrushDiameterMinPx, kBrushDiameterMaxPx);
+    update();
+}
+
+void ViewportWidget::setWandTolerance(int tolerance)
+{
+    m_impl->wandTolerance = std::clamp(tolerance, kWandToleranceMin, kWandToleranceMax);
     update();
 }
 

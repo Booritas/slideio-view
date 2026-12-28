@@ -3,6 +3,7 @@
 #include "slideio/viewer/ui/AnnotationSettings.h"
 #include "slideio/viewer/ui/AppPaths.h"
 
+#include <QFile>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -217,4 +218,57 @@ TEST_CASE("the last instance to choose a workspace is the one the next launch re
 
     AnnotationSettings nextLaunch(ini);
     REQUIRE(nextLaunch.workspaceDirectory() == "D:/pathology/second");
+}
+
+TEST_CASE("the region tools default when nothing is stored", "[ui][AnnotationSettings]")
+{
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    AnnotationSettings settings(dir.filePath("settings.ini"));
+
+    REQUIRE(settings.brushDiameterPx() == 40);
+    REQUIRE(settings.wandTolerance() == 25);
+}
+
+TEST_CASE("the region tool values are clamped into their ranges", "[ui][AnnotationSettings]")
+{
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    AnnotationSettings settings(dir.filePath("settings.ini"));
+
+    settings.setBrushDiameterPx(500);
+    REQUIRE(settings.brushDiameterPx() == 400);
+    settings.setWandTolerance(0);
+    REQUIRE(settings.wandTolerance() == 1);
+}
+
+TEST_CASE("a hand-written brush diameter is read back", "[ui][AnnotationSettings]")
+{
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString ini = dir.filePath("settings.ini");
+    {
+        QFile file(ini);
+        REQUIRE(file.open(QIODevice::WriteOnly));
+        file.write("[annotations]\nbrushDiameterPx=12\n");
+    }
+
+    AnnotationSettings settings(ini);
+    REQUIRE(settings.brushDiameterPx() == 12);
+}
+
+TEST_CASE("an out-of-range stored value is clamped on read", "[ui][AnnotationSettings]")
+{
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString ini = dir.filePath("settings.ini");
+    {
+        QFile file(ini);
+        REQUIRE(file.open(QIODevice::WriteOnly));
+        file.write("[annotations]\nbrushDiameterPx=1\nwandTolerance=9000\n");
+    }
+
+    AnnotationSettings settings(ini);
+    REQUIRE(settings.brushDiameterPx() == 4);
+    REQUIRE(settings.wandTolerance() == 120);
 }

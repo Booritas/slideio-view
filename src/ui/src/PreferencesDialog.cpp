@@ -1,5 +1,7 @@
 #include "slideio/viewer/ui/PreferencesDialog.h"
 
+#include "slideio/viewer/ui/AnnotationRegionInteraction.h"
+
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -18,7 +20,8 @@ namespace slideio::viewer::ui
 
 PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QString& userName,
                                      const QStringList& categories,
-                                     const BuiltLevelCacheSettings& cacheSettings, QWidget* parent)
+                                     const BuiltLevelCacheSettings& cacheSettings, int brushDiameterPx,
+                                     int wandTolerance, QWidget* parent)
     : QDialog(parent)
 {
     setWindowTitle(tr("Preferences"));
@@ -31,6 +34,14 @@ PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QS
     m_categoriesEdit->setToolTip(tr("One per line. Used for counting and for the Classification field."));
     m_categoriesEdit->setPlaceholderText(tr("One per line"));
 
+    m_brushDiameterSpin = new QSpinBox(this);
+    m_brushDiameterSpin->setRange(kBrushDiameterMinPx, kBrushDiameterMaxPx);
+    m_brushDiameterSpin->setSuffix(tr(" px"));
+    m_brushDiameterSpin->setValue(brushDiameterPx);
+    m_wandToleranceSpin = new QSpinBox(this);
+    m_wandToleranceSpin->setRange(kWandToleranceMin, kWandToleranceMax);
+    m_wandToleranceSpin->setValue(wandTolerance);
+
     auto* browse = new QPushButton(tr("Browse..."), this);
     connect(browse, &QPushButton::clicked, this, &PreferencesDialog::browseForWorkspace);
 
@@ -42,6 +53,8 @@ PreferencesDialog::PreferencesDialog(const QString& workspaceDirectory, const QS
     form->addRow(tr("Annotation workspace:"), workspaceRow);
     form->addRow(tr("Your name:"), m_userNameEdit);
     form->addRow(tr("Annotation categories:"), m_categoriesEdit);
+    form->addRow(tr("Brush diameter:"), m_brushDiameterSpin);
+    form->addRow(tr("Wand tolerance:"), m_wandToleranceSpin);
 
     // Said plainly, because the alternative -- moving a user's files as a side
     // effect of changing a setting -- is worse than leaving them where they are.
@@ -106,6 +119,16 @@ QString PreferencesDialog::userName() const
 QStringList PreferencesDialog::categories() const
 {
     return m_categoriesEdit->toPlainText().split('\n', Qt::SkipEmptyParts);
+}
+
+int PreferencesDialog::brushDiameterPx() const
+{
+    return m_brushDiameterSpin->value();
+}
+
+int PreferencesDialog::wandTolerance() const
+{
+    return m_wandToleranceSpin->value();
 }
 
 BuiltLevelCacheSettings PreferencesDialog::builtLevelCacheSettings() const

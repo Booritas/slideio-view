@@ -224,6 +224,14 @@ public:
     /// measure with. Repaints, so a label changes the moment it does.
     void setCalibration(const core::Calibration& calibration);
 
+    /// The brush diameter in screen pixels, clamped to its range. The next
+    /// stroke uses it.
+    void setBrushDiameterPx(int diameterPx);
+
+    /// The wand's colour tolerance, clamped to its range. The next stroke
+    /// uses it.
+    void setWandTolerance(int tolerance);
+
     /// True while a tool drag, a move drag or a pending trace with the button
     /// held is in progress. Undo and redo are refused during one: the widget
     /// caches movingId and pending-shape state, and an undo that removed the
