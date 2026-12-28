@@ -263,10 +263,11 @@ Opens a slide in place of the open one, waits until it is shown, and returns
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
-| `path` | string | required | absolute path of the slide file, or of a DICOM folder |
+| `path` | string | required | the slide file, or a DICOM folder; must be absolute |
 | `scene` | integer | 0 | index of the scene to show |
 | `driver` | string | from the path | SlideIO driver, such as `SVS` or `CZI` |
 
+- A `path` that is not absolute is `InvalidParams`, and the open slide stays open.
 - The previous slide is closed first, also when the new one then fails to open.
 - For another scene than 0 the viewer opens scene 0 and then switches. When the
   file has no such scene, the answer is `NotFound` and scene 0 stays open.
@@ -474,10 +475,11 @@ Each object needs `index` and may have these; what it leaves out stays as it is:
 Either all changes are applied or, on an error, none. An unknown index is
 `NotFound`.
 
-A channel of `slide.describe` can be sent back as it is. Its `name`, `dataType`
-and `displayRange.auto` are accepted and ignored. The range given is applied, so
-the channel then reports `auto: false`; leave `displayRange` out or send `"auto"`
-to keep the detected range.
+A channel of `slide.describe` can be sent back as it is. Its `name` and
+`dataType` are accepted and ignored. A `displayRange` with `auto: true` and the
+channel's current numbers changes nothing, so an automatic range stays automatic.
+Any other range given is applied and the channel then reports `auto: false`; send
+`"auto"` to return to the detected range.
 
 ```
 > {"jsonrpc":"2.0","id":25,"method":"channels.set","params":{"channels":[{"index":0,"visible":false}]}}

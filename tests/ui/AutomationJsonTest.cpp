@@ -473,10 +473,29 @@ TEST_CASE("channels.set takes back a channel of slide.describe", "[AutomationJso
     const auto patched = valueOf(applyChannelPatches(channels, report));
     CHECK(patched[0].displayRange.displayMin == 12.5);
     CHECK(patched[0].displayRange.displayMax == 4095.0);
-    CHECK(patched[0].userOverrideRange); // the range is applied, so it is no longer the automatic one
+    CHECK(patched[0].displayRange.autoDetected);
+    CHECK_FALSE(patched[0].userOverrideRange); // the same numbers, so it stays automatic
     CHECK(patched[0].name == "DAPI");
     CHECK(patched[1].displayRange.displayMin == 7.0);
     CHECK_FALSE(patched[1].visible);
+
+    // Other numbers are applied, whatever "auto" says, and so are the same
+    // numbers without it.
+    const auto moved = valueOf(applyChannelPatches(
+        channels, array(R"([{"index":0,"displayRange":{"min":12.5,"max":4000,"auto":true}}])")));
+    CHECK(moved[0].displayRange.displayMax == 4000.0);
+    CHECK(moved[0].userOverrideRange);
+    for (const char* json : {R"([{"index":0,"displayRange":{"min":12.5,"max":4095}}])",
+                             R"([{"index":0,"displayRange":{"min":12.5,"max":4095,"auto":false}}])"}) {
+        INFO(json);
+        CHECK(valueOf(applyChannelPatches(channels, array(json)))[0].userOverrideRange);
+    }
+
+    // A fixed range is not made automatic by "auto": true.
+    channels[0].userOverrideRange = true;
+    const auto fixed = valueOf(applyChannelPatches(
+        channels, array(R"([{"index":0,"displayRange":{"min":12.5,"max":4095,"auto":true}}])")));
+    CHECK(fixed[0].userOverrideRange);
 
     // The misspelt key next to an ignored one is still refused.
     const auto misspelt = array(R"([{"index":0,"name":"x","displayRange":{"min":0,"max":1,"auto":true,"mx":2}}])");
@@ -702,6 +721,12 @@ TEST_CASE("pathRefusal wants an absolute path with the right ending", "[Automati
         CHECK(detailOf(*error) == "savePath");
     }
     CHECK(pathRefusal("workspace", "run.ws").has_value());
+
+    CHECK_FALSE(pathRefusal("path", folder + "/slide.svs").has_value());
+    const auto relative = pathRefusal("path", "slide.svs");
+    REQUIRE(relative.has_value());
+    CHECK(relative->code == jsonrpc::kInvalidParams);
+    CHECK(detailOf(*relative) == "path");
 }
 
 TEST_CASE("resultDetailsJson writes the selected object", "[AutomationJson]")

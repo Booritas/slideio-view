@@ -32,6 +32,8 @@ Release and refuses to publish a version that has none.
 - The messages about a slide that cannot be opened, an annotation file that
   cannot be read and earlier annotations found for a file now appear after the
   open has finished instead of holding it up.
+- Switching to another scene is refused while another file is being opened or
+  after an open has failed, and when the file has no scene with that number.
 
 ### Fixed
 

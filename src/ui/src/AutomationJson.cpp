@@ -149,6 +149,11 @@ std::optional<CommandError> patchChannel(core::ChannelInfo& channel, const QJson
         return invalidParam(QStringLiteral("displayRange"),
                             QStringLiteral("displayRange must be \"auto\" or {min, max} with min below max."));
     }
+    // An automatic range sent back as slide.describe reported it stays automatic,
+    // so a copied-back channel does not pin it.
+    if (unchanged && limits.value(QStringLiteral("auto")).toBool()) {
+        return std::nullopt;
+    }
     channel.displayRange = {*min, *max, false};
     channel.userOverrideRange = true;
     return std::nullopt;
