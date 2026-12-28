@@ -151,6 +151,43 @@ Clipper2Lib::Path64 repeatedVertices(const Clipper2Lib::Path64& path)
     return repeated;
 }
 
+// `path` with each of its vertices that lies inside one of its own edges
+// inserted into that edge. Clipper leaves a ring that touches itself in the
+// middle of an edge with the point in one of the two places only, and
+// unpinched() cuts where a point is passed twice. The collinearity test is
+// exact, so no touch is missed or invented.
+Clipper2Lib::Path64 withTouchesAsVertices(const Clipper2Lib::Path64& path)
+{
+    // In this order an edge's touches lie between its ends, in order along it,
+    // and among few other vertices: this runs for every ring of every stamp.
+    Clipper2Lib::Path64 sorted = path;
+    std::sort(sorted.begin(), sorted.end(), gridLess);
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
+    Clipper2Lib::Path64 result;
+    result.reserve(path.size());
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const Clipper2Lib::Point64& from = path[i];
+        const Clipper2Lib::Point64& to = path[(i + 1) % path.size()];
+        result.push_back(from);
+
+        const bool forward = gridLess(from, to);
+        const auto [low, high] = std::minmax(from, to, gridLess);
+        const auto [bottom, top] = std::minmax(from.y, to.y);
+        const std::size_t firstTouch = result.size();
+        const auto end = std::lower_bound(sorted.begin(), sorted.end(), high, gridLess);
+        for (auto p = std::upper_bound(sorted.begin(), sorted.end(), low, gridLess); p < end; ++p) {
+            if (p->y >= bottom && p->y <= top && Clipper2Lib::CrossProductSign(low, *p, high) == 0) {
+                result.push_back(*p);
+            }
+        }
+        if (!forward) {
+            std::reverse(result.begin() + static_cast<std::ptrdiff_t>(firstTouch), result.end());
+        }
+    }
+    return result;
+}
+
 // `path` cut at every point it passes through more than once, so that no loop
 // repeats a vertex. Clipper may return rings that touch at a vertex as one such
 // path. A path that repeats nothing is its own only loop.
@@ -246,7 +283,7 @@ RegionRefusal readTree(const Clipper2Lib::PolyTree64& tree, GridRings& rings)
         return RegionRefusal::WouldSplit;
     }
     const Clipper2Lib::PolyPath64& outer = *tree.Child(0);
-    Clipper2Lib::Paths64 loops = unpinched(outer.Polygon());
+    Clipper2Lib::Paths64 loops = unpinched(withTouchesAsVertices(outer.Polygon()));
     if (!outerLoopFirst(loops)) {
         return RegionRefusal::WouldSplit;
     }
@@ -259,7 +296,7 @@ RegionRefusal readTree(const Clipper2Lib::PolyTree64& tree, GridRings& rings)
 
     for (std::size_t i = 0; i < outer.Count(); ++i) {
         const Clipper2Lib::PolyPath64& hole = *outer.Child(i);
-        Clipper2Lib::Paths64 holeLoops = unpinched(hole.Polygon());
+        Clipper2Lib::Paths64 holeLoops = unpinched(withTouchesAsVertices(hole.Polygon()));
         if (hole.Count() > 0 || !areSideBySide(holeLoops)) {
             return RegionRefusal::WouldSplit;
         }
