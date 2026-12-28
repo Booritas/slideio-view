@@ -1848,7 +1848,7 @@ struct ViewportWidget::Impl
         StrokeTarget target = StrokeTarget::NewShape;
         std::string editedId;
         std::optional<core::Annotation> original;
-        core::PolygonGeometry working;
+        core::RingSet working;
         core::PointF lastSample;
         /// Fixed at the press, so zooming mid-stroke does not change the brush
         /// under the hand.
@@ -3754,7 +3754,8 @@ void ViewportWidget::beginRegionStroke(QMouseEvent* event, StrokeTarget target)
     if (target == StrokeTarget::EditSelected) {
         stroke.editedId = m_impl->annotations->selectedId();
         stroke.original = *m_impl->annotations->find(stroke.editedId);
-        stroke.working = std::get<core::PolygonGeometry>(stroke.original->geometry());
+        // regionStrokeTarget() chose this shape, so it has a ring set.
+        stroke.working = *core::ringSetOf(stroke.original->geometry());
     }
     m_impl->regionStroke = std::move(stroke);
 
@@ -3855,11 +3856,12 @@ void ViewportWidget::addRegionStamp(const core::PolygonGeometry& stamp)
     }
     core::RegionEdit edit = stroke.subtract ? core::regionDifference(stroke.working, stamp)
                                             : core::regionUnion(stroke.working, stamp);
-    if (edit.ring.has_value()) {
-        stroke.working = std::move(*edit.ring);
+    if (edit.rings.has_value()) {
+        stroke.working = std::move(*edit.rings);
         if (stroke.target == StrokeTarget::EditSelected) {
             stroke.applied = true;
-            m_impl->annotations->setGeometry(stroke.editedId, stroke.working);
+            m_impl->annotations->setGeometry(
+                stroke.editedId, core::normalizedRegion(stroke.working.outer, stroke.working.holes));
         }
     } else if (const QString reason = regionRefusalMessage(edit.refusal, stroke.subtract, stroke.target);
                !reason.isEmpty() && !stroke.refusalReported) {
@@ -3887,16 +3889,13 @@ void ViewportWidget::commitRegionStroke()
     update();
 
     if (stroke.target == StrokeTarget::EditSelected) {
-        const core::Annotation* now = m_impl->annotations->find(stroke.editedId);
-        if (!stroke.applied || now == nullptr) {
+        if (!stroke.applied || m_impl->annotations->find(stroke.editedId) == nullptr) {
             return;
         }
         // The edit is stored as the arithmetic returned it. Simplifying the
-        // whole ring would move vertices the stroke never touched, by an
+        // whole shape would move vertices the stroke never touched, by an
         // amount that depends on the zoom (design spec 5.3).
-        const auto* before = std::get_if<core::PolygonGeometry>(&stroke.original->geometry());
-        const auto* after = std::get_if<core::PolygonGeometry>(&now->geometry());
-        if (before != nullptr && after != nullptr && core::sameVertices(*before, *after)) {
+        if (core::sameRingSet(*core::ringSetOf(stroke.original->geometry()), stroke.working)) {
             // Back to the shape it started from: the original goes back whole,
             // so modifiedAt does not claim an edit.
             m_impl->annotations->restore(*stroke.original);
@@ -3911,9 +3910,9 @@ void ViewportWidget::commitRegionStroke()
     // Once, here, and only for a new shape: half a screen pixel at the zoom it
     // was painted at.
     const double scale = m_impl->controller ? m_impl->controller->viewport().scale() : 0.0;
-    core::PolygonGeometry ring =
-        core::simplifiedRing(stroke.working, screenToleranceToSlide(kSimplifyScreenPx, scale));
-    if (ring.vertices.size() < core::kMinPolygonVertices) {
+    core::RingSet rings =
+        core::simplifiedRings(stroke.working, screenToleranceToSlide(kSimplifyScreenPx, scale));
+    if (rings.outer.size() < core::kMinPolygonVertices) {
         return;
     }
     if (!m_impl->annotationsEditable()) {
@@ -3924,7 +3923,8 @@ void ViewportWidget::commitRegionStroke()
         emit annotationEditBlocked(refusal);
         return;
     }
-    const std::string id = m_impl->annotations->add(std::move(ring));
+    const std::string id = m_impl->annotations->add(
+        core::normalizedRegion(std::move(rings.outer), std::move(rings.holes)));
     pushCreateCommand(id);
     m_impl->annotations->setSelected(id);
 }
@@ -5043,12 +5043,13 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
     // A new region being brushed, filled so it reads as painted. An edited
     // shape needs nothing here: it is in the model and changes there.
     if (m_impl->regionStroke.active && m_impl->regionStroke.target == StrokeTarget::NewShape
-        && !m_impl->regionStroke.working.vertices.empty()) {
+        && !m_impl->regionStroke.working.outer.empty()) {
         QColor fill = kPreviewColor;
         fill.setAlpha(0x40);
         painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(QBrush(fill));
-        painter.drawPath(screenPath(core::outline(m_impl->regionStroke.working)));
+        const core::RingSet& working = m_impl->regionStroke.working;
+        painter.drawPath(screenPath(core::outline(core::normalizedRegion(working.outer, working.holes))));
         painter.setBrush(Qt::NoBrush);
     }
 
