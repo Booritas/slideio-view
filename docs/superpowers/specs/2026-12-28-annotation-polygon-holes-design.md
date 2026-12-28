@@ -364,12 +364,17 @@ reads either. `exportPoints` applies its minimum-or-stored rule per ring.
 (the compiler names the summary line and the test). A polygon with holes
 becomes `normalizedRegion(exterior, holes)`. The import validates nesting
 before accepting, by the same `core::ringsNested(outer, holes)` that
-`measure()` uses: a hole is inside a ring when its first vertex that does
-NOT lie on that ring's boundary (`closestPointOnSegment` distance exactly 0)
-is inside it by even-odd — a vertex on the boundary is a touch and says
-nothing about which side the hole is on. A hole whose every vertex lies on
-the boundary is degenerate and fails. Each hole must be inside the exterior
-and inside no other hole, else `invalidGeometry` — the one place a malformed
+`measure()` uses. A hole is nested when (1) every vertex of it is inside the
+outer ring or exactly on its boundary (`closestPointOnSegment` distance 0),
+with at least one strictly inside — a vertex on the boundary is a touch and
+says nothing about which side the hole is on, so a first-vertex test is not
+enough: a hole that leaves the outer through two boundary vertices, such as
+(8,5)(10,4)(12,5)(10,6) in the 0..10 square, would pass it and be subtracted
+whole (found during Task 1); (2) every hole edge whose both endpoints lie on
+the boundary has its midpoint inside or on it, which catches a ring leaving
+through a concave notch; (3) no hole vertex is strictly inside another hole.
+Rings that cross are `isSelfIntersecting`'s business. Each hole must pass,
+else `invalidGeometry` — the one place a malformed
 ring set is refused rather than measured as absent, because an import is the
 only path that can carry one in from outside. A `MultiPolygon` yields one
 region or polygon per part with the existing per-part id seeds.
@@ -543,6 +548,11 @@ Against the installed build:
     that must pin both representations Clipper may emit; a wrong loop
     classification turns an accepted hole into a refused split, which is
     noisy and harmless.
-13. **Nesting is decided by the first vertex not on the boundary.** Cost: a
-    degenerate hole lying entirely on the boundary is refused by the import
-    and withheld by `measure()`; nothing else changes.
+13. **Nesting requires every hole vertex inside or on the outer, boundary
+    edges checked at their midpoint, no vertex inside another hole** (§9;
+    revised during Task 1 from a first-vertex rule the implementer showed
+    wrong). Cost: a degenerate hole lying entirely on the boundary is refused
+    by the import and withheld by `measure()`; a hole leaving through a
+    concave notch between boundary vertices along an edge whose midpoint is
+    still inside is the rare case that remains, and it measures slightly
+    wrong rather than being withheld.
