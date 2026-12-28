@@ -46,6 +46,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QEnterEvent>
 #include <QFileInfo>
 #include <QFocusEvent>
@@ -1665,10 +1666,26 @@ struct ViewportWidget::Impl
     struct SnapshotRequest
     {
         bool overlays = true;
+        QDeadlineTimer deadline;
         std::function<void(const QImage&, bool)> done;
     };
     std::vector<SnapshotRequest> snapshotRequests;
-    QTimer* snapshotTimer = nullptr; // the deadline; single-shot, child of the widget
+    // Armed for the earliest deadline above; single-shot, child of the widget.
+    QTimer* snapshotTimer = nullptr;
+
+    /// Call after every change to snapshotRequests.
+    void armSnapshotTimer()
+    {
+        if (snapshotRequests.empty()) {
+            snapshotTimer->stop();
+            return;
+        }
+        const auto earliest = std::min_element(
+            snapshotRequests.begin(), snapshotRequests.end(),
+            [](const SnapshotRequest& a, const SnapshotRequest& b) { return a.deadline < b.deadline; });
+        snapshotTimer->start(static_cast<int>(earliest->deadline.remainingTime()));
+    }
+
     bool overlaysSuppressed = false;
     bool lastFrameComplete = false;  // what the last frameRendered() said
 
@@ -2432,13 +2449,13 @@ ViewportWidget::ViewportWidget(app::AnnotationModel& model, QWidget* parent)
 
     m_impl->snapshotTimer = new QTimer(this);
     m_impl->snapshotTimer->setSingleShot(true);
-    connect(m_impl->snapshotTimer, &QTimer::timeout, this, [this]() { completeSnapshots(true); });
+    connect(m_impl->snapshotTimer, &QTimer::timeout, this, [this]() { completeSnapshots(); });
     // Queued, because frameRendered is emitted inside paintGL and there
     // grabFramebuffer() does not render: it would read back the frame just
     // painted, with the overlays a request may have asked to leave out.
     connect(this, &ViewportWidget::frameRendered, this, [this](bool complete) {
         if (complete && !m_impl->snapshotRequests.empty()) {
-            QMetaObject::invokeMethod(this, [this]() { completeSnapshots(false); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this]() { completeSnapshots(); }, Qt::QueuedConnection);
         }
     });
 
@@ -3248,6 +3265,9 @@ void ViewportWidget::installSceneOpenResult(uint64_t opId, SceneOpenResult resul
     }
 
     m_impl->slideOpen = true;
+    // Again, after releaseSlide(): the empty frame painted since then reported
+    // itself complete, and says nothing about this slide.
+    m_impl->lastFrameComplete = false;
     updateCursor();
 
     // Reported after slideOpened below: its handlers enable the annotation tool
@@ -3461,10 +3481,9 @@ void ViewportWidget::requestSnapshot(int waitMs, bool overlays,
         done(QImage(), false);
         return;
     }
-    m_impl->snapshotRequests.push_back({overlays, std::move(done)});
-    if (!m_impl->snapshotTimer->isActive()) {
-        m_impl->snapshotTimer->start(std::max(0, waitMs));
-    }
+    // Clamped, because a negative time means "never" to QDeadlineTimer.
+    m_impl->snapshotRequests.push_back({overlays, QDeadlineTimer(std::max(0, waitMs)), std::move(done)});
+    m_impl->armSnapshotTimer();
     // A view that is already complete paints nothing by itself.
     update();
 }
@@ -3475,7 +3494,7 @@ void ViewportWidget::reportFrame(bool complete)
     emit frameRendered(complete);
 }
 
-void ViewportWidget::completeSnapshots(bool timedOut)
+void ViewportWidget::completeSnapshots()
 {
     // Taken before grabbing: the grab paints, and that frame reports itself
     // too. It must not find these requests and answer them a second time.
@@ -3515,21 +3534,19 @@ void ViewportWidget::completeSnapshots(bool timedOut)
         }
         // The view may have moved since the frame that brought us here. The
         // grab's own frame has then asked for the next one, so just wait on.
-        if (picture->complete || timedOut) {
+        if (picture->complete || request.deadline.hasExpired()) {
             ready.push_back(std::move(request));
         } else {
             m_impl->snapshotRequests.push_back(std::move(request));
         }
     }
 
-    // Before the callbacks: one that asks for another picture starts a
-    // deadline of its own.
-    if (m_impl->snapshotRequests.empty()) {
-        m_impl->snapshotTimer->stop();
-    }
+    // Before the callbacks, which may ask for another picture or close the
+    // slide and so change the list again.
+    m_impl->armSnapshotTimer();
     for (const Impl::SnapshotRequest& request : ready) {
         const Picture& picture = request.overlays ? *withOverlays : *withoutOverlays;
-        request.done(picture.image, !timedOut);
+        request.done(picture.image, picture.complete);
     }
 }
 

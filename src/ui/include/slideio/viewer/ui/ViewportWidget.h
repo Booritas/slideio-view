@@ -138,7 +138,9 @@ public:
     void setView(double centerX, double centerY, double scale);
 
     /// What the last painted frame reported through frameRendered(). It lags a
-    /// navigation until the next paint, and is false until a slide's first one.
+    /// navigation until the next paint, and is false from a slide's opening
+    /// until its first frame. With no slide open it describes the empty frame,
+    /// which has nothing to wait for and reports true.
     [[nodiscard]] bool lastFrameComplete() const;
 
     /// Leaves the processing results and the annotations out of every frame
@@ -146,8 +148,9 @@ public:
     void setOverlaysSuppressed(bool suppressed);
 
     /// Hands `done` a picture of the viewport in device pixels once a frame is
-    /// complete, or after `waitMs` with whatever is there and complete = false.
-    /// Requests made while another is waiting share the first one's deadline.
+    /// complete, or after `waitMs` with whatever is there. `complete` describes
+    /// the picture itself, so one taken at the deadline can still be complete.
+    /// Every request keeps its own deadline, however many are waiting.
     /// `done` runs on the UI thread, never inside paintGL. With no slide open
     /// it runs at once with a null image, and closing the slide does the same
     /// to the requests still waiting.
@@ -387,9 +390,9 @@ private:
     void reportFrame(bool complete);
 
     /// Grabs the picture for the waiting snapshot requests and answers them.
-    /// Before the deadline a request whose picture came out incomplete goes
-    /// back to waiting. Never call it inside paintGL.
-    void completeSnapshots(bool timedOut);
+    /// A request whose picture came out incomplete goes back to waiting until
+    /// its own deadline has passed. Never call it inside paintGL.
+    void completeSnapshots();
 
     void updateCursor();
 
