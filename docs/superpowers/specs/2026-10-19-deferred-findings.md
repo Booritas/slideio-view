@@ -801,3 +801,27 @@ Findings raised after 2026-10-20 and deferred, in full rather than as stems.
 262. Polygon holes (T4): `AnnotationGeoJsonImportTest.cpp:359` does not show that a part's id seed depends on its hole coordinates **[DEFERRED 2026-12-28 - test gap]**
 263. Polygon holes (T4): the bounding-box filters in `ringsNested` have no test of their own (a zero-width hole, holes whose boxes meet in a line) **[FIXED 2026-12-28 - b13fb48]**
 264. Polygon holes (final review): the measurements CSV writes `self-intersecting` in `area_note` for a region whose rings are only un-nested, where the panel says "rings cross or are not nested" **[ACCEPTED 2026-12-28 - ruling; `measure()` reports one flag for both, spec §5]**
+
+### Appended 2026-12-29 — viewer automation (branch `feat/automation`)
+
+Raised by the task and whole-branch reviews of the automation endpoint, left as they are with the reason; the fixed ones landed in the branch's fix wave and are not listed.
+
+265. Automation (T3): the split-request test in `AutomationServerTest.cpp` may not exercise a split read; the 4 MiB and over-limit tests do **[DEFERRED 2026-12-29 - test gap]**
+266. Automation (T3): a client that never reads its reply keeps its socket closing until the server is destroyed **[ACCEPTED 2026-12-29 - same-user endpoint, freed at exit]**
+267. Automation (T3): per-connection drains are keyed on the raw socket address; a reused address costs one extra harmless drain **[ACCEPTED 2026-12-29 - harmless]**
+268. Automation (T5): the `1e400` navigate test covers the names-nothing rule, not an infinite extent; `finiteNumber` guards the value **[DEFERRED 2026-12-29 - test gap]**
+269. Automation (T6): a snapshot with `overlays:false` on a never-initialised GL context cycles until its deadline **[ACCEPTED 2026-12-29 - bounded by waitMs]**
+270. Automation (T8): the log's own client-count line still reads "client(s)"; the status-bar label was fixed **[DEFERRED 2026-12-29 - log wording]**
+271. Automation (T8): `viewer.state.slide.associatedImage` is always null; the viewport exposes no accessor and the state is unreachable from the UI **[ACCEPTED 2026-12-29 - documented in the protocol]**
+272. Python client (T12): a bare Windows executable name with a `.cmd`/`.bat` extension is searched as `name.exe` **[ACCEPTED 2026-12-29 - `--executable` with a path works]**
+273. Python client (T12): the `_launched` list's slice assignment is not thread-safe; at worst one crashed child goes unreaped **[ACCEPTED 2026-12-29 - one unreaped child]**
+274. Python client (T12): transport writes do not honour the call timeout; a frozen but alive viewer can block a large request **[ACCEPTED 2026-12-29 - documented in the protocol]**
+275. MCP server (T13): after a failed reconnect the next error's "may already have run once" note is over-cautious; a reused pid would be accepted on reconnect **[ACCEPTED 2026-12-29 - errs safe; pid reuse in one session is unlikely]**
+276. Live tests (T14): AU4's 10 % tolerance cannot detect a missing 5 % margin **[ACCEPTED 2026-12-29 - plan value; the returned rect states the span]**
+277. Live tests (T14): the Busy check has a narrow false-failure window when the slow open completes within 0.1 s of the second request **[ACCEPTED 2026-12-29 - fails loudly, never passes falsely]**
+278. Automation (final review): a crashed viewer leaves its socket file in the temporary folder on Linux and macOS; the startup sweep removes only instance files **[DEFERRED 2026-12-29 - Unix cleanup]**
+279. Automation (final review): pipe-name squatting on Windows — Qt documents that two servers can listen on one pipe name and the pid is guessable **[OPEN 2026-12-29 - in scope for the Security review of AutomationServer]**
+280. Automation (final review): `AutomationCommands.cpp` is about 1 650 lines; the results group could move to its own file **[DEFERRED 2026-12-29 - layout]**
+281. CI (T14): `build-validation.yml` triggers on pushes to `main` and `feat/processing-results` and on pull requests, so the new `python-tests` job will not run on a push to `feat/automation` **[ACCEPTED 2026-12-29 - runs on the pull request]**
+282. Automation (T16): AU10 (live refresh from a processor run), AU16 (scenario 1 end to end in Claude Code) and C19 (Busy while an import reads) were not run **[OPEN 2026-12-29 - for the owner]**
+283. Automation (T16): the native File > Open dialog did not appear within 90 s under the agent's UI Automation session; cause unknown, AU17 was run through Recent Files instead **[OPEN 2026-12-29 - check File > Open by hand before merge]**
