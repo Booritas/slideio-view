@@ -75,6 +75,12 @@ public:
     /// The open scene's calibration, as every surface shows it. Meaningful only
     /// while a slide is open, like resultsWorkspacePath().
     core::Calibration calibration() const;
+    /// Takes over a calibration another window has stored for this scene since,
+    /// as the exports do before they read calibration(). Only while a slide is open.
+    void refreshCalibrationIfChanged();
+    /// False when annotationModel() is empty because the scene's annotations
+    /// could not be read, which must never be reported as a scene without any.
+    bool annotationsLoaded() const;
     /// The attached results workspace, or empty.
     std::string resultsWorkspacePath() const;
     ViewportWidget& viewport();
