@@ -1,5 +1,6 @@
 #include "slideio/viewer/ui/AutomationJson.h"
 
+#include "slideio/viewer/core/AnnotationCategories.h"
 #include "slideio/viewer/core/AnnotationSerialization.h"
 #include "slideio/viewer/core/StainSeparation.h"
 
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <utility>
 #include <variant>
 
@@ -19,30 +21,11 @@ namespace slideio::viewer::ui
 namespace
 {
 
-constexpr double kMaxNavigateMargin = 0.45;
-constexpr double kMaxChannelIntensity = 4.0;
 constexpr qsizetype kMaxLoggedStringLength = 200;
 constexpr qsizetype kMaxLoggedArrayItems = 32;
 constexpr qsizetype kMaxLoggedParamsBytes = 2000;
 
 using jsonrpc::CommandError;
-
-CommandError refusal(int code, const QString& message, const QString& detail)
-{
-    QJsonObject data;
-    data.insert(QStringLiteral("detail"), detail);
-    return CommandError{code, message, data};
-}
-
-CommandError invalid(const QString& detail, const QString& message)
-{
-    return refusal(jsonrpc::kInvalidParams, message, detail);
-}
-
-CommandError notFound(const QString& item)
-{
-    return refusal(jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), item);
-}
 
 /// "<n bytes>": the UTF-8 length of a string, the compact JSON length of anything else.
 QString byteCountText(const QJsonValue& value)
@@ -95,35 +78,6 @@ std::optional<double> finiteNumber(const QJsonValue& value)
     return value.toDouble();
 }
 
-/// The value as an integer, or nothing when it is not a whole number that fits.
-std::optional<qint64> wholeNumber(const QJsonValue& value)
-{
-    if (!value.isDouble()) {
-        return std::nullopt;
-    }
-    // toInteger() answers its default for a fraction, so two defaults tell the
-    // default apart from the same number stored.
-    const qint64 number = value.toInteger(0);
-    if (number != value.toInteger(1)) {
-        return std::nullopt;
-    }
-    return number;
-}
-
-/// Reads an optional flag into `out`; an error when it is present and not a bool.
-std::optional<CommandError> readFlag(const QJsonObject& params, const QString& key, bool& out)
-{
-    const QJsonValue value = params.value(key);
-    if (value.isUndefined()) {
-        return std::nullopt;
-    }
-    if (!value.isBool()) {
-        return invalid(key, QStringLiteral("%1 must be true or false.").arg(key));
-    }
-    out = value.toBool();
-    return std::nullopt;
-}
-
 /// Reads an optional opacity into `out`, clamped to [0, 1].
 std::optional<CommandError> readOpacity(const QJsonObject& params, const QString& key, double& out)
 {
@@ -133,7 +87,7 @@ std::optional<CommandError> readOpacity(const QJsonObject& params, const QString
     }
     const std::optional<double> number = finiteNumber(value);
     if (!number) {
-        return invalid(key, QStringLiteral("%1 must be a finite number.").arg(key));
+        return invalidParam(key, QStringLiteral("%1 must be a finite number.").arg(key));
     }
     out = std::clamp(*number, 0.0, 1.0);
     return std::nullopt;
@@ -149,7 +103,7 @@ std::optional<CommandError> readPlane(const QJsonObject& params, const QString& 
     }
     const std::optional<qint64> number = wholeNumber(value);
     if (!number || *number < 0 || *number >= count) {
-        return invalid(key, QStringLiteral("%1 must be a whole number from 0 to %2.").arg(key).arg(count - 1));
+        return invalidParam(key, QStringLiteral("%1 must be a whole number from 0 to %2.").arg(key).arg(count - 1));
     }
     out = static_cast<int>(*number);
     return std::nullopt;
@@ -164,14 +118,14 @@ std::optional<CommandError> patchChannel(core::ChannelInfo& channel, const QJson
 
     const QJsonValue color = patch.value(QStringLiteral("color"));
     if (!color.isUndefined() && !parseHexColor(color.toString(), channel.colorR, channel.colorG, channel.colorB)) {
-        return invalid(QStringLiteral("color"), QStringLiteral("color must be \"#rrggbb\"."));
+        return invalidParam(QStringLiteral("color"), QStringLiteral("color must be \"#rrggbb\"."));
     }
 
     const QJsonValue intensity = patch.value(QStringLiteral("intensity"));
     if (!intensity.isUndefined()) {
         const std::optional<double> number = finiteNumber(intensity);
         if (!number || *number < 0.0 || *number > kMaxChannelIntensity) {
-            return invalid(QStringLiteral("intensity"), QStringLiteral("intensity must be a number from 0 to 4."));
+            return invalidParam(QStringLiteral("intensity"), QStringLiteral("intensity must be a number from 0 to 4."));
         }
         channel.intensity = static_cast<float>(*number);
     }
@@ -189,8 +143,8 @@ std::optional<CommandError> patchChannel(core::ChannelInfo& channel, const QJson
     const std::optional<double> min = finiteNumber(limits.value(QStringLiteral("min")));
     const std::optional<double> max = finiteNumber(limits.value(QStringLiteral("max")));
     if (!min || !max || *min >= *max) {
-        return invalid(QStringLiteral("displayRange"),
-                       QStringLiteral("displayRange must be \"auto\" or {min, max} with min below max."));
+        return invalidParam(QStringLiteral("displayRange"),
+                            QStringLiteral("displayRange must be \"auto\" or {min, max} with min below max."));
     }
     channel.displayRange = {*min, *max, false};
     channel.userOverrideRange = true;
@@ -206,20 +160,22 @@ QJsonArray stringArray(const std::vector<std::string>& values)
     return out;
 }
 
-/// The value of an ASCII hex digit, or -1.
-int hexDigit(QChar c)
+/// `name` as `hiddenClasses` stores it, or nothing when it stands for no class.
+/// `hidden` is the current list, which may name classes a later run dropped.
+std::optional<std::string> hiddenClassName(const std::string& name, const std::vector<core::ResultClassInfo>& classes,
+                                           const std::vector<std::string>& hidden)
 {
-    const char16_t u = c.unicode();
-    if (u >= u'0' && u <= u'9') {
-        return u - u'0';
+    const bool listed = std::any_of(classes.begin(), classes.end(),
+                                    [&name](const core::ResultClassInfo& info) { return info.name == name; });
+    // The empty name stands for the objects without a class.
+    if (name.empty() || listed || std::find(hidden.begin(), hidden.end(), name) != hidden.end()) {
+        return name;
     }
-    if (u >= u'a' && u <= u'f') {
-        return u - u'a' + 10;
-    }
-    if (u >= u'A' && u <= u'F') {
-        return u - u'A' + 10;
-    }
-    return -1;
+    const std::string key = core::caseFoldKey(name);
+    const auto match = std::find_if(classes.begin(), classes.end(), [&key](const core::ResultClassInfo& info) {
+        return core::caseFoldKey(info.name) == key;
+    });
+    return match == classes.end() ? std::nullopt : std::optional<std::string>(match->name);
 }
 
 uint8_t colorByte(float component)
@@ -232,6 +188,56 @@ uint8_t colorByte(float component)
 }
 
 } // namespace
+
+CommandError invalidParam(const QString& name, const QString& message)
+{
+    return {jsonrpc::kInvalidParams, message, {{QStringLiteral("detail"), name}}};
+}
+
+CommandError itemNotFound(const QString& item)
+{
+    return {jsonrpc::kNotFound, QStringLiteral("There is no %1.").arg(item), {{QStringLiteral("detail"), item}}};
+}
+
+std::optional<qint64> wholeNumber(const QJsonValue& value)
+{
+    if (!value.isDouble()) {
+        return std::nullopt;
+    }
+    // toInteger() answers its default for a fraction, so two defaults tell the
+    // default apart from the same number stored.
+    const qint64 number = value.toInteger(0);
+    if (number != value.toInteger(1)) {
+        return std::nullopt;
+    }
+    return number;
+}
+
+std::optional<CommandError> readFlag(const QJsonObject& params, const QString& key, bool& out)
+{
+    const QJsonValue value = params.value(key);
+    if (value.isUndefined()) {
+        return std::nullopt;
+    }
+    if (!value.isBool()) {
+        return invalidParam(key, QStringLiteral("%1 must be true or false.").arg(key));
+    }
+    out = value.toBool();
+    return std::nullopt;
+}
+
+std::optional<CommandError> pathRefusal(const QString& name, const QString& path, const QString& suffix)
+{
+    // Not QDir::isAbsolutePath(), which takes "D:a.png": on Windows that is
+    // relative to the folder the process last used on that drive.
+    if (!std::filesystem::path(path.toStdU16String()).is_absolute()) {
+        return invalidParam(name, QStringLiteral("%1 must be an absolute path.").arg(name));
+    }
+    if (!path.endsWith(suffix, Qt::CaseInsensitive)) {
+        return invalidParam(name, QStringLiteral("%1 must end in %2.").arg(name, suffix));
+    }
+    return std::nullopt;
+}
 
 QString hexColor(float r, float g, float b)
 {
@@ -260,20 +266,7 @@ bool parseHexColor(const QString& text, float& r, float& g, float& b)
 
 bool parseHexColor(const QString& text, core::Color& color)
 {
-    if (text.size() != 7 || text[0] != QLatin1Char('#')) {
-        return false;
-    }
-    std::array<uint8_t, 3> bytes{};
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-        const int high = hexDigit(text[static_cast<qsizetype>(1 + 2 * i)]);
-        const int low = hexDigit(text[static_cast<qsizetype>(2 + 2 * i)]);
-        if (high < 0 || low < 0) {
-            return false;
-        }
-        bytes[i] = static_cast<uint8_t>(high * 16 + low);
-    }
-    color = core::Color{bytes[0], bytes[1], bytes[2], 255};
-    return true;
+    return core::parseRgbColor(text.toStdString(), color);
 }
 
 QJsonObject rectJson(const core::Rect<double>& rect)
@@ -286,10 +279,10 @@ QJsonObject rectJson(const core::Rect<double>& rect)
     };
 }
 
-jsonrpc::Expected<core::Rect<double>> parseRect(const QJsonValue& value)
+jsonrpc::Expected<core::Rect<double>> parseRect(const QJsonValue& value, const QString& name)
 {
     if (!value.isObject()) {
-        return invalid(QStringLiteral("rect"), QStringLiteral("A rectangle must be {x, y, width, height}."));
+        return invalidParam(name, QStringLiteral("%1 must be {x, y, width, height}.").arg(name));
     }
     const QJsonObject object = value.toObject();
     core::Rect<double> rect;
@@ -302,16 +295,18 @@ jsonrpc::Expected<core::Rect<double>> parseRect(const QJsonValue& value)
     for (const auto& [key, target] : fields) {
         const std::optional<double> number = finiteNumber(object.value(key));
         if (!number) {
-            return invalid(key, QStringLiteral("The rectangle's %1 must be a finite number.").arg(key));
+            return invalidParam(key, QStringLiteral("The rectangle's %1 must be a finite number.").arg(key));
         }
         *target = *number;
     }
     // The far edge is checked too: two finite numbers can add up to infinity.
     if (!(rect.width > 0.0) || !std::isfinite(rect.x + rect.width)) {
-        return invalid(QStringLiteral("width"), QStringLiteral("The rectangle's width must be above 0 and finite."));
+        return invalidParam(QStringLiteral("width"),
+                            QStringLiteral("The rectangle's width must be above 0 and finite."));
     }
     if (!(rect.height > 0.0) || !std::isfinite(rect.y + rect.height)) {
-        return invalid(QStringLiteral("height"), QStringLiteral("The rectangle's height must be above 0 and finite."));
+        return invalidParam(QStringLiteral("height"),
+                            QStringLiteral("The rectangle's height must be above 0 and finite."));
     }
     return rect;
 }
@@ -340,7 +335,8 @@ jsonrpc::Expected<NavigateParams> parseNavigate(const QJsonObject& params, int z
 
     if (!rect.isUndefined()) {
         if (!center.isUndefined() || !scale.isUndefined()) {
-            return invalid(QStringLiteral("rect"), QStringLiteral("rect cannot be combined with center or scale."));
+            return invalidParam(QStringLiteral("rect"),
+                                QStringLiteral("rect cannot be combined with center or scale."));
         }
         const auto parsed = parseRect(rect);
         if (const auto* error = std::get_if<CommandError>(&parsed)) {
@@ -353,13 +349,13 @@ jsonrpc::Expected<NavigateParams> parseNavigate(const QJsonObject& params, int z
         out.centerX = finiteNumber(point.value(QStringLiteral("x")));
         out.centerY = finiteNumber(point.value(QStringLiteral("y")));
         if (!out.centerX || !out.centerY) {
-            return invalid(QStringLiteral("center"), QStringLiteral("center must be {x, y} with finite numbers."));
+            return invalidParam(QStringLiteral("center"), QStringLiteral("center must be {x, y} with finite numbers."));
         }
     }
     if (!scale.isUndefined()) {
         out.scale = finiteNumber(scale);
         if (!out.scale || *out.scale <= 0.0) {
-            return invalid(QStringLiteral("scale"), QStringLiteral("scale must be a finite number above 0."));
+            return invalidParam(QStringLiteral("scale"), QStringLiteral("scale must be a finite number above 0."));
         }
     }
     if (auto error = readPlane(params, QStringLiteral("z"), zSlices, out.z)) {
@@ -373,7 +369,7 @@ jsonrpc::Expected<NavigateParams> parseNavigate(const QJsonObject& params, int z
     if (!margin.isUndefined()) {
         const std::optional<double> number = finiteNumber(margin);
         if (!number || *number < 0.0 || *number > kMaxNavigateMargin) {
-            return invalid(QStringLiteral("margin"), QStringLiteral("margin must be a number from 0 to 0.45."));
+            return invalidParam(QStringLiteral("margin"), QStringLiteral("margin must be a number from 0 to 0.45."));
         }
         out.margin = *number;
     }
@@ -381,14 +377,15 @@ jsonrpc::Expected<NavigateParams> parseNavigate(const QJsonObject& params, int z
     if (!revision.isUndefined()) {
         const std::optional<qint64> number = wholeNumber(revision);
         if (!number || *number < 0) {
-            return invalid(QStringLiteral("expectedRevision"),
-                           QStringLiteral("expectedRevision must be a whole number, 0 or above."));
+            return invalidParam(QStringLiteral("expectedRevision"),
+                                QStringLiteral("expectedRevision must be a whole number, 0 or above."));
         }
         out.expectedRevision = static_cast<quint64>(*number);
     }
 
     if (!out.rect && !out.centerX && !out.scale && !out.z && !out.t) {
-        return invalid(QStringLiteral("rect"), QStringLiteral("Give at least one of rect, center, scale, z and t."));
+        return invalidParam(QStringLiteral("rect"),
+                            QStringLiteral("Give at least one of rect, center, scale, z and t."));
     }
     return out;
 }
@@ -516,22 +513,24 @@ applyChannelPatches(const std::vector<core::ChannelInfo>& current, const QJsonVa
 {
     const QJsonArray list = patches.toArray();
     if (list.isEmpty()) {
-        return invalid(QStringLiteral("channels"), QStringLiteral("channels must be a non-empty array of objects."));
+        return invalidParam(QStringLiteral("channels"),
+                            QStringLiteral("channels must be a non-empty array of objects."));
     }
 
     // Patched on a copy that is returned only when every patch was good.
     std::vector<core::ChannelInfo> channels = current;
     for (const QJsonValue& item : list) {
         if (!item.isObject()) {
-            return invalid(QStringLiteral("channels"), QStringLiteral("Every item of channels must be an object."));
+            return invalidParam(QStringLiteral("channels"),
+                                QStringLiteral("Every item of channels must be an object."));
         }
         const QJsonObject patch = item.toObject();
         const std::optional<qint64> index = wholeNumber(patch.value(QStringLiteral("index")));
         if (!index) {
-            return invalid(QStringLiteral("index"), QStringLiteral("Every channel needs a whole-number index."));
+            return invalidParam(QStringLiteral("index"), QStringLiteral("Every channel needs a whole-number index."));
         }
         if (*index < 0 || *index >= static_cast<qint64>(channels.size())) {
-            return notFound(QStringLiteral("channel %1").arg(*index));
+            return itemNotFound(QStringLiteral("channel %1").arg(*index));
         }
         if (auto error = patchChannel(channels[static_cast<std::size_t>(*index)], patch)) {
             return *error;
@@ -545,13 +544,13 @@ applyLayerPatch(std::vector<core::AnnotationLayer> layers, const QJsonObject& pa
 {
     const QJsonValue id = params.value(QStringLiteral("id"));
     if (!id.isString()) {
-        return invalid(QStringLiteral("id"), QStringLiteral("id must be a layer's id."));
+        return invalidParam(QStringLiteral("id"), QStringLiteral("id must be a layer's id."));
     }
     const std::string wanted = id.toString().toStdString();
     const auto layer = std::find_if(layers.begin(), layers.end(),
                                     [&wanted](const core::AnnotationLayer& each) { return each.id == wanted; });
     if (layer == layers.end()) {
-        return notFound(QStringLiteral("layer %1").arg(id.toString()));
+        return itemNotFound(QStringLiteral("layer %1").arg(id.toString()));
     }
     if (auto error = readFlag(params, QStringLiteral("visible"), layer->visible)) {
         return *error;
@@ -595,7 +594,7 @@ QJsonObject annotationJson(const core::Annotation& annotation, const std::vector
 jsonrpc::Expected<QSize> snapshotTargetSize(QSize framebuffer, int maxEdge)
 {
     if (maxEdge < 1) {
-        return invalid(QStringLiteral("maxEdge"), QStringLiteral("maxEdge must be 1 or more."));
+        return invalidParam(QStringLiteral("maxEdge"), QStringLiteral("maxEdge must be 1 or more."));
     }
     const int limit = std::min(maxEdge, kMaxSnapshotMaxEdge);
     const int longEdge = std::max(framebuffer.width(), framebuffer.height());
@@ -659,8 +658,9 @@ QJsonObject resultDetailsJson(const std::string& id, const core::ResultDetails& 
     };
 }
 
-jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLayerView view,
-                                                                 const QJsonObject& params)
+jsonrpc::Expected<core::ResultsLayerView>
+applyResultsLayerPatch(core::ResultsLayerView view, const std::vector<core::ResultClassInfo>& classes,
+                       const QJsonObject& params)
 {
     if (auto error = readFlag(params, QStringLiteral("visible"), view.visible)) {
         return *error;
@@ -681,13 +681,23 @@ jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLa
         const bool allStrings = std::all_of(names.begin(), names.end(),
                                             [](const QJsonValue& name) { return name.isString(); });
         if (!hidden.isArray() || !allStrings) {
-            return invalid(QStringLiteral("hiddenClasses"),
-                           QStringLiteral("hiddenClasses must be an array of class names."));
+            return invalidParam(QStringLiteral("hiddenClasses"),
+                                QStringLiteral("hiddenClasses must be an array of class names."));
         }
-        view.hiddenClasses.clear();
+        std::vector<std::string> spelled;
         for (const QJsonValue& name : names) {
-            view.hiddenClasses.push_back(name.toString().toStdString());
+            const std::optional<std::string> known =
+                hiddenClassName(name.toString().toStdString(), classes, view.hiddenClasses);
+            if (!known) {
+                return CommandError{jsonrpc::kNotFound,
+                                    QStringLiteral("The layer has no class %1.").arg(name.toString()),
+                                    {{QStringLiteral("detail"), QStringLiteral("hiddenClasses")}}};
+            }
+            if (std::find(spelled.begin(), spelled.end(), *known) == spelled.end()) {
+                spelled.push_back(*known);
+            }
         }
+        view.hiddenClasses = std::move(spelled);
     }
 
     const QJsonValue colour = params.value(QStringLiteral("colour"));
@@ -696,7 +706,7 @@ jsonrpc::Expected<core::ResultsLayerView> applyResultsLayerPatch(core::ResultsLa
     } else if (!colour.isUndefined()) {
         core::Color parsed;
         if (!parseHexColor(colour.toString(), parsed)) {
-            return invalid(QStringLiteral("colour"), QStringLiteral("colour must be \"#rrggbb\" or null."));
+            return invalidParam(QStringLiteral("colour"), QStringLiteral("colour must be \"#rrggbb\" or null."));
         }
         view.colour = parsed;
     }
