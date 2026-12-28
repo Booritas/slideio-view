@@ -264,6 +264,50 @@ TEST_CASE("simplifiedRing keeps the polygon minimum", "[core][AnnotationRegion]"
     REQUIRE(simplifiedRing(square(), 100.0).vertices.size() == 4);
 }
 
+// Found by random probing. Base vertex (23.702, 30.405) lies 0.0002 px inside the stamp, so the cut separates
+// the tip. A 0.001 px grid lost that and returned one ring crossing itself.
+TEST_CASE("a vertex barely inside the stamp is resolved exactly", "[core][AnnotationRegion]")
+{
+    const PolygonGeometry base{{PointF{24.136, 30.302}, PointF{23.702, 30.405}, PointF{23.529, 30.878},
+                                PointF{18.595, 0.145}},
+                               true};
+    const PolygonGeometry stamp{
+        {PointF{19.352948956855514, 28.474053173834466}, PointF{19.620708314644986, 28.089390247027239},
+         PointF{19.95836676571361, 27.764355769831869},  PointF{20.35294828514786, 27.511440634925538},
+         PointF{20.789289326439743, 27.34036422910625},  PointF{21.250621548075287, 27.257700922708885},
+         PointF{21.719216211495127, 27.266627420240187}, PointF{22.177065486574957, 27.366800681406058},
+         PointF{22.606574482438287, 27.554371103957706}, PointF{22.99123740924551, 27.822130461747179},
+         PointF{23.316271886440884, 28.159788912815802}, PointF{23.569187021347215, 28.554370432250053},
+         PointF{23.740263427166504, 28.990711473541936}, PointF{23.822926733563868, 29.45204369517748},
+         PointF{23.814000236032566, 29.920638358597319}, PointF{23.713826974866699, 30.37848763367715},
+         PointF{23.526256552315047, 30.807996629540479}, PointF{22.828859723941129, 32.055006908982683},
+         PointF{22.561100366151656, 32.439669835789907}, PointF{22.223441915083033, 32.76470431298528},
+         PointF{21.828860395648782, 33.017619447891612}, PointF{21.392519354356899, 33.188695853710904},
+         PointF{20.931187132721355, 33.271359160108261}, PointF{20.462592469301512, 33.262432662576963},
+         PointF{20.004743194221685, 33.162259401411092}, PointF{19.575234198358356, 32.974688978859447},
+         PointF{19.190571271551132, 32.706929621069975}, PointF{18.865536794355759, 32.369271170001348},
+         PointF{18.612621659449427, 31.974689650567097}, PointF{18.441545253630139, 31.538348609275214},
+         PointF{18.358881947232774, 31.07701638763967},  PointF{18.367808444764076, 30.608421724219827},
+         PointF{18.467981705929944, 30.15057244914},     PointF{18.655552128481595, 29.72106345327667}},
+        true};
+    REQUIRE_FALSE(isSelfIntersecting(outline(AnnotationGeometry{base})));
+
+    requireRefusal(regionDifference(base, stamp), RegionRefusal::WouldSplit);
+}
+
+TEST_CASE("six-decimal vertices round-trip bit for bit", "[core][AnnotationRegion]")
+{
+    const PolygonGeometry base{{PointF{987654.123456, 123456.000001}, PointF{987754.654321, 123456.100007},
+                                PointF{987754.000003, 123556.999999}, PointF{987654.500009, 123556.300001}},
+                               true};
+    const RegionEdit edit = regionDifference(base, disc({987754.3, 123506.0}, 10));
+    REQUIRE(edit.refusal == RegionRefusal::None);
+    REQUIRE(edit.ring.has_value());
+    for (const PointF& v : base.vertices) {
+        REQUIRE(hasVertex(*edit.ring, v));
+    }
+}
+
 // Dropping the bottom bulge at (5,-2) would leave the notch from the top, which reaches y = -1, crossing the
 // bottom edge.
 TEST_CASE("simplifiedRing returns the ring when simplifying would make it cross", "[core][AnnotationRegion]")

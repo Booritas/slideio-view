@@ -25,9 +25,12 @@ constexpr double gridUnitsPerPixel()
     return scale;
 }
 
-// Clipper2's own PathsD scales by a power of two (1024 for three decimals),
-// which would move a vertex such as 0.1. A decimal grid on Clipper64 gives back
-// bit for bit every coordinate that had at most three decimals.
+// Clipper2's own PathsD scales by a power of two, which would move a vertex
+// such as 0.1. A decimal grid on Clipper64 gives back bit for bit every
+// coordinate that had at most kRegionPrecisionDecimals decimals. The grid is
+// far finer than anything visible because a vertex within one grid step of an
+// edge can leave the result crossing itself. A slide 10^6 px wide is 10^12 grid
+// units, well inside Clipper64's range.
 constexpr double kGridScale = gridUnitsPerPixel();
 
 Clipper2Lib::Path64 toGrid(const PolygonGeometry& poly)
@@ -125,24 +128,11 @@ RegionEdit combine(Clipper2Lib::ClipType operation, const PolygonGeometry& base,
     Clipper2Lib::PolyTree64 tree;
     Clipper2Lib::Paths64 open;
     clipper.Execute(operation, Clipper2Lib::FillRule::EvenOdd, tree, open);
-    RegionRefusal refusal = classify(tree);
+    const RegionRefusal refusal = classify(tree);
     if (refusal != RegionRefusal::None) {
         return refused(refusal);
     }
-
-    // Rounding an intersection point to the grid can leave a tiny loop wound
-    // against the ring it hangs from. A second pass keeping only positive
-    // winding drops it and moves no other vertex.
-    Clipper2Lib::Clipper64 cleaner;
-    cleaner.AddSubject({tree.Child(0)->Polygon()});
-    Clipper2Lib::PolyTree64 cleaned;
-    cleaner.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::Positive, cleaned, open);
-    refusal = classify(cleaned);
-    if (refusal != RegionRefusal::None) {
-        return refused(refusal);
-    }
-
-    const Clipper2Lib::PolyPath64& outer = *cleaned.Child(0);
+    const Clipper2Lib::PolyPath64& outer = *tree.Child(0);
     if (isPinched(outer.Polygon())) {
         return refused(RegionRefusal::WouldSplit);
     }
