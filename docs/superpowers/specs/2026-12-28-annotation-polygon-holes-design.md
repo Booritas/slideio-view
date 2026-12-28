@@ -372,8 +372,15 @@ enough: a hole that leaves the outer through two boundary vertices, such as
 (8,5)(10,4)(12,5)(10,6) in the 0..10 square, would pass it and be subtracted
 whole (found during Task 1); (2) every hole edge whose both endpoints lie on
 the boundary has its midpoint inside or on it, which catches a ring leaving
-through a concave notch; (3) no hole vertex is strictly inside another hole.
-Rings that cross are `isSelfIntersecting`'s business. Each hole must pass,
+through a concave notch; (3) no hole vertex is strictly inside another hole,
+and (4) no OUTER vertex is strictly inside a hole — an outer vertex inside a
+hole proves the hole covers something outside the region, which is how a
+hole edge that leaves and re-enters exactly through two outer vertices is
+caught (found by the Task 1 review: outer (0,0)(10,0)(10,10)(6,10)(7,5)(5,3)
+(3,5)(4,10)(0,10) with hole (1,1)(9,1)(9,5)(1,5) read 49 for 53). An edge
+that leaves through outer vertices while no outer vertex falls strictly
+inside the hole is the gap that remains. Rings that cross are
+`isSelfIntersecting`'s business. Each hole must pass,
 else `invalidGeometry` — the one place a malformed
 ring set is refused rather than measured as absent, because an import is the
 only path that can carry one in from outside. A `MultiPolygon` yields one
@@ -549,7 +556,8 @@ Against the installed build:
     classification turns an accepted hole into a refused split, which is
     noisy and harmless.
 13. **Nesting requires every hole vertex inside or on the outer, boundary
-    edges checked at their midpoint, no vertex inside another hole** (§9;
+    edges checked at their midpoint, no vertex inside another hole, no outer
+    vertex inside a hole** (§9;
     revised during Task 1 from a first-vertex rule the implementer showed
     wrong). Cost: a degenerate hole lying entirely on the boundary is refused
     by the import and withheld by `measure()`; a hole leaving through a
