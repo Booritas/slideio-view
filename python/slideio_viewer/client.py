@@ -148,15 +148,22 @@ class ViewerClient:
     """A connection to one viewer, for one caller at a time.
 
     ``timeout`` is how many seconds a call waits for its reply unless it is
-    given its own.
+    given its own. ``instance`` is the viewer at the other end, when known.
     """
 
-    def __init__(self, transport: Transport, timeout: float = 30.0) -> None:
+    def __init__(self, transport: Transport, timeout: float = 30.0, instance: Instance | None = None) -> None:
         self._transport = transport
         self._timeout = timeout
+        self._instance = instance
+        self._closed = False
         self._ids = itertools.count(1)
         self._parked: dict[int, dict[str, Any]] = {}
         self._catalog: list[dict[str, Any]] | None = None
+
+    @property
+    def instance(self) -> Instance | None:
+        """The viewer ``connect`` chose; ``None`` for a client made on a bare transport."""
+        return self._instance
 
     def call(self, method: str, *, timeout: float | None = None, **params: Any) -> Any:
         """Run one viewer command and return its result.
@@ -164,9 +171,11 @@ class ViewerClient:
         Raises ``ViewerError`` when the viewer answers with an error, or named
         ``MalformedReply`` when it answers with something that is not a JSON-RPC
         message; ``TimeoutError`` when it does not answer in time; and
-        ``ConnectionError`` when the connection is lost. After a malformed reply,
+        ``ConnectionError`` when the connection is lost or was closed. After a malformed reply,
         a timeout or a lost connection the command may still have run.
         """
+        if self._closed:
+            raise ConnectionError("the connection is closed")
         request_id = next(self._ids)
         request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         line = json.dumps(request, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
@@ -200,6 +209,7 @@ class ViewerClient:
 
     def close(self) -> None:
         """Close the connection. The viewer keeps running."""
+        self._closed = True
         self._transport.close()
 
     def __enter__(self) -> ViewerClient:
@@ -269,7 +279,7 @@ def connect(
             message=f"viewer {chosen.pid} speaks protocol {chosen.protocol_version}, "
             f"this client speaks {PROTOCOL_VERSION}",
         )
-    return ViewerClient(open_transport(chosen.server_name))
+    return ViewerClient(open_transport(chosen.server_name), instance=chosen)
 
 
 def _choose(pid: int | None, instances: list[Instance]) -> Instance:

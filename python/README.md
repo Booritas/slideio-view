@@ -59,16 +59,17 @@ Start the viewer, then add this to the `mcpServers` of Claude Desktop
 {
   "mcpServers": {
     "slideio-viewer": {
-      "command": "slideio-viewer-mcp",
-      "args": ["--instance", "<pid>"]
+      "command": "slideio-viewer-mcp"
     }
   }
 }
 ```
 
-- `args` is optional. `--instance <pid>` picks one of several running viewers.
-- `--launch` starts a viewer when none is running, from the PATH or from
-  `--executable <path>`.
+- With `"args": ["--launch"]` it starts a viewer when none is running, from the
+  PATH or from `--executable <path>`.
+- With several viewers running, name one by its process id, for example
+  `slideio-viewer-mcp --instance 12345`. The id changes at every start of the
+  viewer, so do not keep it in a configuration file.
 - If the client does not find the command, give its full path, for example
   `<venv>/Scripts/slideio-viewer-mcp.exe`.
 - There is one tool per viewer command, named like `viewer_view_get`. The list
@@ -76,8 +77,9 @@ Start the viewer, then add this to the `mcpServers` of Claude Desktop
 - `viewer_view_navigate` and `viewer_view_snapshot` take `only_if_unmoved`, which
   leaves the view alone when the viewer's state has changed since the agent's
   last result.
-- A lost connection or a missing reply is retried once on a new connection, so
-  a command may run twice.
+- A lost connection or a missing reply is retried once on a new connection to
+  the same viewer, so a command may run twice. When that viewer has closed, the
+  tools answer `NoViewer`; restart the server to use another one.
 
 ## Tests
 
