@@ -67,8 +67,10 @@ break inside a message, ignores empty lines, and accepts `\r\n`.
 - **`id`** is a string, a number or null. A request without `id` is a
   notification: it is run and gets no answer, not even when it fails. Only a line
   that is not a valid request is answered, with `id` null.
-- **`params`** is an object. Arrays are not accepted, nor are batches. Send only
-  parameters that the command's schema names.
+- **`params`** is an object. Arrays are not accepted, nor are batches.
+- **A parameter that the command's schema does not name is refused** with
+  `InvalidParams`, inside nested objects too, and nothing is done. `data.detail`
+  is its path, such as `rect.w` or `channels[0].colour`.
 - **Answers may come out of order.** Several requests may be sent without
   waiting, so match answers by `id`.
 - **A line over 16 MiB** closes the connection without an answer.
@@ -91,19 +93,24 @@ Every error carries its name in `data.name`:
 | -32700 | `ParseError` | the line is not JSON; `id` is null | |
 | -32600 | `InvalidRequest` | not a JSON-RPC 2.0 request | |
 | -32601 | `MethodNotFound` | no such command | `detail`: the method |
-| -32602 | `InvalidParams` | a parameter is missing or wrong | `detail`: the parameter; absent when `params` is not an object |
+| -32602 | `InvalidParams` | a parameter is missing, wrong or unknown | `detail`: the parameter, for an unknown one its path; absent when `params` is not an object |
 | 1000 | `NoSlide` | the command needs an open slide, or a scene rather than an associated image | |
-| 1001 | `Busy` | a dialog is open; or, for `slide.open` and `slide.set_scene`, a slide is being opened | `reason` |
+| 1001 | `Busy` | a dialog is open, or the file of an annotation import is being read; or, for `slide.open` and `slide.set_scene`, a slide is being opened | `reason` |
 | 1002 | `Refused` | the viewer does not allow it now | `detail`; `attachAnyway` from `results.open` |
 | 1003 | `NotFound` | no such scene, channel, layer, annotation, class or workspace | `detail`: what is missing |
 | 1004 | `Failed` | the command ran and failed; `message` says why | |
 | 1005 | `Timeout` | `view.snapshot` ran out of time | the snapshot so far |
-| 1006 | `Superseded` | another open or a close overtook this open | |
+| 1006 | `Superseded` | another open or a close replaced this open | |
 | 1007 | `StaleContext` | the state is no longer at `expectedRevision` | `revision`: the current one |
 
 ```
 > {"jsonrpc":"2.0","id":17,"method":"view.navigate","params":{}}
 < {"error":{"code":-32602,"data":{"detail":"rect","name":"InvalidParams"},"message":"Give at least one of rect, center, scale, z and t."},"id":17,"jsonrpc":"2.0"}
+```
+
+```
+> {"jsonrpc":"2.0","id":18,"method":"view.navigate","params":{"z":0,"centre":{"x":1,"y":1}}}
+< {"error":{"code":-32602,"data":{"detail":"centre","name":"InvalidParams"},"message":"Unknown parameter centre"},"id":18,"jsonrpc":"2.0"}
 ```
 
 Decide by `code` or `data.name`. `message` is for people and may change.
@@ -124,14 +131,19 @@ person can answer the dialog; retry afterwards.
 < {"error":{"code":1001,"data":{"name":"Busy","reason":"a dialog is open"},"message":"The viewer is busy"},"id":49,"jsonrpc":"2.0"}
 ```
 
+The same commands are `Busy` with the reason "an import is reading" while the
+viewer reads the file of an annotation import that the user started.
+
 Opening and closing slides can bring up a dialog:
 
-- **The slide cannot be opened.** `slide.open` answers `Failed` first and the
-  viewer shows its error box after that. Later commands are `Busy` until someone
-  closes the box.
+- **The slide cannot be opened.** `slide.open` answers `Failed` and the viewer
+  shows an error box.
 - **The annotation file cannot be read**, or annotations were saved for the same
-  path under another slide id. The viewer shows a notice before the answer, so
-  `slide.open` may wait for a person.
+  path under another slide id. `slide.open` succeeds and the viewer shows a
+  notice.
+
+  In both cases the answer does not wait for a person, but later commands are
+  `Busy` until someone closes the box.
 - **The annotations were saved for another slide.** The viewer asks what to do
   with them, and `slide.open` always waits for the answer.
 - **The annotations of the slide being closed cannot be saved.** The viewer asks
@@ -259,7 +271,7 @@ Opens a slide in place of the open one, waits until it is shown, and returns
 - For another scene than 0 the viewer opens scene 0 and then switches. When the
   file has no such scene, the answer is `NotFound` and scene 0 stays open.
 - While any slide is being opened, by a client or the user, the answer is `Busy`.
-- An open overtaken by the user's own open or a close is `Superseded`.
+- An open replaced by the user's own open or a close is `Superseded`.
 - Dialogs can delay the answer, see [Dialogs](#dialogs).
 - The user's Recent Files and settings follow, as for a slide they open.
 
@@ -291,7 +303,7 @@ Describes the open scene. No parameters.
 | `channels` | see below |
 | `zSlices`, `tFrames` | how many there are, at least 1 |
 | `levels` | the zoom levels in the file: `index`, `width`, `height`, `scale` |
-| `magnification`, `compression` | as the file states them |
+| `magnification`, `compression` | as the file states them; 0 and `""` when it states none |
 | `calibration` | `micronsPerPixelX`, `micronsPerPixelY` and `source`: `metadata`, `manual` or `none`; both sizes are 0 with `none` |
 | `scenes` | `index`, `name`, `width`, `height` and `channels`, a count |
 | `associatedImages` | names only; the images are not available to clients |
@@ -353,6 +365,7 @@ Moves the view and returns `view.get`.
 - At least one of `rect`, `center`, `scale`, `z` and `t` is needed. A request
   that names none is `InvalidParams`.
 - A `z` or `t` that the slide does not have is `InvalidParams`.
+- `scale` alone zooms about the current centre and does not move it.
 - The centre, also that of `rect`, is kept within the slide rectangle grown by
   one slide width on the left and right and one slide height above and below. A
   centre farther out is moved to that limit without an error; `center` in the
@@ -382,7 +395,7 @@ Takes a PNG picture of the view as the user sees it, after its tiles have loaded
 | `maxEdge` | integer | 1500 | longest edge of the picture in pixels; values above 4096 count as 4096 |
 | `waitMs` | integer | 5000 | how long to wait for the tiles, in milliseconds |
 | `overlays` | boolean | true | whether annotations and processing results are drawn |
-| `savePath` | string | | PNG file to write instead of returning the picture; must be absolute |
+| `savePath` | string | | PNG file to write instead of returning the picture; must be absolute and end in `.png` |
 | `expectedRevision` | integer | | see [Revision](#revision) |
 
 | Key | Meaning |
@@ -399,7 +412,11 @@ Takes a PNG picture of the view as the user sees it, after its tiles have loaded
 - **There is no `z` or `t` parameter.** Call `view.navigate` first.
 - The picture is never enlarged. The minimap, the scale bar and the Z/T sliders
   are not in it.
-- `savePath` replaces an existing file without asking.
+- `savePath` replaces an existing file without asking. When writing fails, the
+  answer is `Failed` and the existing file is kept. Another path than an absolute
+  one ending in `.png` is `InvalidParams`, and no picture is taken.
+- A `region` that is not a rectangle is `InvalidParams` with `data.detail`
+  `"region"`.
 - The centre of `region` is limited as `view.navigate` limits it.
 - **`expectedRevision` is checked only at the start.** When the user moves the
   view during the wait, the picture is of the new view. Read `rect` in the result
@@ -548,7 +565,8 @@ and `selected`. `type` is `rectangle`, `ellipse`, `polygon`, `region`, `point`,
 
 #### `annotations.select`
 
-Selects an annotation without moving the view and returns its id as `selection`.
+Selects an annotation without moving the view. Returns `selection` as
+`viewer.state` does: `{annotationId}`, or null when nothing is selected.
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
@@ -558,7 +576,7 @@ An annotation on a hidden layer is `Refused`.
 
 ```
 > {"jsonrpc":"2.0","id":33,"method":"annotations.select","params":{"id":"6f2c1c0e-5d0b-4c57-9a3e-0b1f6a7c2d11"}}
-< {"id":33,"jsonrpc":"2.0","result":{"selection":"6f2c1c0e-5d0b-4c57-9a3e-0b1f6a7c2d11"}}
+< {"id":33,"jsonrpc":"2.0","result":{"selection":{"annotationId":"6f2c1c0e-5d0b-4c57-9a3e-0b1f6a7c2d11"}}}
 ```
 
 #### `annotations.show`
@@ -592,6 +610,7 @@ workspace for the slide, and returns `results.describe`.
 | `workspace` | string | required | the folder that holds `workspace.store`; must be absolute |
 | `attachAnyway` | boolean | false | attach although the workspace names a slide at another path |
 
+- A `workspace` that is not an absolute path is `InvalidParams`.
 - A folder without `workspace.store` is `NotFound`; one that cannot be read is
   `Failed`.
 - A workspace made from another scene is `Refused` with `data.detail` `"scene"`.
@@ -675,8 +694,12 @@ Changes how one layer is drawn, as the Results tab does, and returns
 | `fill` | boolean | unchanged | whether outlines are filled |
 | `fillOpacity` | number | unchanged | clamped to 0 to 1 |
 | `colourByClass` | boolean | unchanged | whether objects take their class's colour |
-| `hiddenClasses` | array of strings | unchanged | classes not drawn, spelled as listed; replaces the current list; `""` stands for objects without a class |
+| `hiddenClasses` | array of strings | unchanged | classes not drawn, in any case; replaces the current list; `""` stands for objects without a class |
 | `colour` | string or null | unchanged | the layer's own colour as `#rrggbb`, or null for the default |
+
+An unknown `layer` is `NotFound`. So is a name in `hiddenClasses` that the layer
+does not have, with `data.detail` `"hiddenClasses"`; names that are in the current
+list are always accepted.
 
 ```
 > {"jsonrpc":"2.0","id":39,"method":"results.set_layer","params":{"layer":0,"fill":true,"fillOpacity":0.4}}
@@ -723,14 +746,16 @@ reading this document:
 
 - **No network port.** The endpoint is a named pipe on Windows and a Unix domain
   socket elsewhere. A Unix domain socket cannot be reached from another computer.
-- **On Windows the pipe is not limited to this computer.** Windows file sharing
-  (SMB) also carries named pipes. The Qt version this viewer uses, 6.7.3, does not
-  create the pipe with `PIPE_REJECT_REMOTE_CLIENTS`, the flag that refuses such
-  connections. A program on another computer could therefore connect if SMB
-  reaches this one and it signs in as the user who runs the viewer. Block
-  incoming SMB where that matters.
+- **On Windows the viewer drops connections from the network.** Windows file
+  sharing (SMB) also carries named pipes, and the Qt version this viewer uses,
+  6.7.3, creates the pipe without `PIPE_REJECT_REMOTE_CLIENTS`, the flag that
+  refuses them. The viewer therefore asks Windows about every new connection and
+  keeps only one that Windows reports as local (`ERROR_PIPE_LOCAL`). Any other is
+  closed without an answer, before a command is read, and leaves a warning in the
+  log. That includes a program on this computer that connects through
+  `\\127.0.0.1\pipe`.
 - **Same user only.** The operating system admits only the user who runs the
-  viewer (Qt's `UserAccessOption`).
+  viewer (Qt's `UserAccessOption`). This is the only other barrier.
 - **No token.** Every program of that user can connect, open any slide the user
   can read, and take snapshots. The viewer relies on being installed in a secure
   environment. An installation outside one should turn *Allow local automation
