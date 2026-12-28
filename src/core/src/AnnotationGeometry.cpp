@@ -161,7 +161,16 @@ bool nearPath(const std::vector<PointF>& vertices, bool closed, PointF point, do
     // A closed shape tests its closing segment too; an open one stops one short.
     const std::size_t segments = closed ? count : count - 1;
     for (std::size_t i = 0; i < segments; ++i) {
-        if (distanceToSegment(vertices[i], vertices[(i + 1) % count], point) <= tolerance) {
+        const PointF a = vertices[i];
+        const PointF b = vertices[(i + 1) % count];
+        // The box first: ringsNested asks this of every edge for every vertex
+        // of the other rings, and most edges are nowhere near the point.
+        const RingBox box = boxOf(a, b);
+        if (point.x < box.low.x - tolerance || point.x > box.high.x + tolerance
+            || point.y < box.low.y - tolerance || point.y > box.high.y + tolerance) {
+            continue;
+        }
+        if (distanceToSegment(a, b, point) <= tolerance) {
             return true;
         }
     }
