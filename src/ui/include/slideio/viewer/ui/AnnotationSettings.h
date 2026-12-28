@@ -9,8 +9,8 @@ class QSettings;
 namespace slideio::viewer::ui
 {
 
-/// The two preferences annotation persistence needs: where files go, and whose
-/// name goes on them.
+/// The annotation preferences: where files go, whose name goes on them, and
+/// how large the brush and how tolerant the wand are.
 ///
 /// Separate from PreferencesDialog so the resolution rules are testable -- no
 /// test suite creates a QApplication, so no test can construct the dialog.
@@ -72,6 +72,15 @@ public:
 
     /// FR-USER-01: annotation creation is blocked until this is true.
     [[nodiscard]] bool hasUserName() const;
+
+    /// The brush diameter in screen pixels. Clamped on read as well as on
+    /// write, because the INI file or registry value may be hand-edited.
+    [[nodiscard]] int brushDiameterPx() const;
+    void setBrushDiameterPx(int diameterPx);
+
+    /// The wand's per-channel colour tolerance, clamped like the diameter.
+    [[nodiscard]] int wandTolerance() const;
+    void setWandTolerance(int tolerance);
 
 private:
     std::unique_ptr<QSettings> m_settings;
