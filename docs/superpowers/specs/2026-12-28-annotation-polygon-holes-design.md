@@ -316,6 +316,19 @@ normally (§5) and stays editable (§8). The brush design's touching-vertex
 limitation applied to one ring passing through a vertex twice, which is
 still a split, not a touch.
 
+**Stability (added during Task 2).** A result whose hole touches the outer
+ring or another hole -- any hole vertex exactly on another ring's boundary
+-- is accepted only when it is stable: its rings are nested and do not
+cross, and feeding it through Clipper once more with no stamp reads back
+the same ring set. Otherwise the stamp is refused as a split. The Task 2
+review found that a hole touching the outer at two vertices (a 4 x 4 square
+less the cells (2,1), (3,0), (1,0)) was accepted and then refused every
+later stamp, because Clipper returns the fed-back shape as one outer path
+pinched at both touch points whose loops are side-by-side lobes. Resolved
+even-odd, lobes joined only at points are two pieces, and a stored shape
+that cannot be edited is worse than a refused stroke. A hole touching at
+one vertex, the wand's common output, is stable and stays accepted.
+
 ## 8. The gesture
 
 `ui::RegionStroke::working` becomes a `core::RingSet`. The target rule:
