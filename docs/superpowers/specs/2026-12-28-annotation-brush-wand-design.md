@@ -42,7 +42,9 @@ for them by those names.
 
 **Non-goals**
 
-- **Holes and multi-part regions.** `PolygonGeometry` is one ring, the
+- **Holes and multi-part regions.** *Superseded for holes the same day by
+  `2026-12-28-annotation-polygon-holes-design.md`: a stroke may now make holes.
+  Multi-part regions stay refused.* `PolygonGeometry` is one ring, the
   painter and `hitTest` are even-odd over one ring, and the GeoJSON import
   already refuses holes. A stroke whose result would have a hole or more than
   one piece is refused at that stamp, noisily (§5.4). A polygon-with-holes
@@ -157,6 +159,10 @@ not keep decimal vertices; three decimals were not enough because rounding to
 0.001 px left small crossings that made `core::measure()` withhold the area.
 An edit therefore rounds every vertex of the ring to 10⁻⁶ px.
 
+*The hole row is superseded by `2026-12-28-annotation-polygon-holes-design.md`
+§7: holes are accepted, `WouldMakeHole` is gone, and the functions take and
+return ring sets.*
+
 | Output | Result |
 |---|---|
 | one outer ring, no holes | `ring` |
@@ -236,6 +242,8 @@ existing `annotationEditBlocked` signal:
 - `WouldSplit`: "Erasing there would split the shape into two; a shape is
   one piece."
 - `WouldMakeHole`: "That would make a hole; holes are not supported yet."
+  *Superseded: the refusal and its message are gone, see
+  `2026-12-28-annotation-polygon-holes-design.md`.*
 - `WouldEmpty`: "Erasing everything is not allowed; delete the annotation
   instead."
 - `WouldSplit` while adding: "That does not touch the selected shape; a shape
@@ -771,7 +779,9 @@ Per the owner's standing instruction to write designs straight away; each
 can be amended.
 
 1. **Ring only, refuse holes and splits** rather than keep the largest piece
-   or add a holed geometry now (§2, §5.4).
+   or add a holed geometry now (§2, §5.4). *Superseded for holes by
+   `2026-12-28-annotation-polygon-holes-design.md`; splits are still
+   refused.*
 2. **Clipper2 in core** over mask arithmetic or Qt paths (§3).
 3. **Framebuffer readback** as the wand's pixel source (§3, §6.2), so the
    wand selects the displayed image, including stain views.
