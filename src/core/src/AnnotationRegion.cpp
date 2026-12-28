@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace slideio::viewer::core
 {
@@ -32,6 +33,15 @@ constexpr double gridUnitsPerPixel()
 // edge can leave the result crossing itself. A slide 10^6 px wide is 10^12 grid
 // units, well inside Clipper64's range.
 constexpr double kGridScale = gridUnitsPerPixel();
+
+// False for NaN, infinity and anything past the limit, whose conversion to the
+// grid would be unspecified or overflow inside Clipper.
+bool isUsable(const PolygonGeometry& poly)
+{
+    return std::all_of(poly.vertices.begin(), poly.vertices.end(), [](const PointF& v) {
+        return std::abs(v.x) <= kMaxRegionCoordinate && std::abs(v.y) <= kMaxRegionCoordinate;
+    });
+}
 
 Clipper2Lib::Path64 toGrid(const PolygonGeometry& poly)
 {
@@ -156,6 +166,9 @@ void appendArc(std::vector<PointF>& out, PointF centre, double radius, double st
 
 RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp)
 {
+    if (!isUsable(base) || !isUsable(stamp)) {
+        return refused(RegionRefusal::NoChange);
+    }
     if (base.vertices.empty()) {
         return RegionEdit{stamp, RegionRefusal::None};
     }
@@ -164,7 +177,7 @@ RegionEdit regionUnion(const PolygonGeometry& base, const PolygonGeometry& stamp
 
 RegionEdit regionDifference(const PolygonGeometry& base, const PolygonGeometry& stamp)
 {
-    if (base.vertices.empty()) {
+    if (!isUsable(base) || !isUsable(stamp) || base.vertices.empty()) {
         return refused(RegionRefusal::NoChange);
     }
     return combine(Clipper2Lib::ClipType::Difference, base, stamp);

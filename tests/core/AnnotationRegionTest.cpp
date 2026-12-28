@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 using namespace slideio::viewer::core;
@@ -231,6 +232,31 @@ TEST_CASE("EvenOdd keeps a bow-tie's interior", "[core][AnnotationRegion]")
     REQUIRE_FALSE(contains(*bridged.ring, {5, 1}));
 
     requireRefusal(regionUnion(bowTie, disc({1, 5}, 0.5)), RegionRefusal::WouldSplit);
+}
+
+// A pentagram's centre is wound twice: empty under even-odd, leaving five separate points, and filled under
+// non-zero, which would give one ten-vertex ring. A bow-tie cannot tell the two rules apart.
+TEST_CASE("a pentagram's centre is empty", "[core][AnnotationRegion]")
+{
+    PolygonGeometry star{{}, true};
+    for (int i = 0; i < 5; ++i) {
+        const double angle = 2.0 * kPi * (2 * i) / 5.0;
+        star.vertices.push_back(PointF{100.0 * std::cos(angle), 100.0 * std::sin(angle)});
+    }
+    requireRefusal(regionDifference(star, disc({500, 500}, 2)), RegionRefusal::WouldSplit);
+}
+
+TEST_CASE("unusable coordinates leave the base alone", "[core][AnnotationRegion]")
+{
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity(), 1e13, -1e13}) {
+        const PolygonGeometry broken{{PointF{0, 0}, PointF{bad, 0}, PointF{5, 5}}, true};
+        requireRefusal(regionUnion(square(), broken), RegionRefusal::NoChange);
+        requireRefusal(regionDifference(square(), broken), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(broken, square()), RegionRefusal::NoChange);
+        requireRefusal(regionDifference(broken, square()), RegionRefusal::NoChange);
+        requireRefusal(regionUnion(PolygonGeometry{}, broken), RegionRefusal::NoChange);
+    }
 }
 
 // A cut reaching exactly to the far edge leaves two parts joined at one point: not a simple ring.
