@@ -583,10 +583,11 @@ Run against the installed build on `JP2K-33003-1.svs`:
 ### Results, 2026-12-28
 
 Run against the installed build of f286bc8 on `JP2K-33003-1.svs`, driven with
-synthetic input. **29 of 30 pass, 1 is partly run (AS22).** AS29 failed on that
+synthetic input. **35 of 36 pass, 1 is partly run (AS22).** AS29 failed on that
 build and passed the same day on 60d41cc, the fix for it. The pan in AS13 and
 AS19 was also measured on 60d41cc.
-Checks AS16 to AS29 were added from the task reviews. Vertex counts and areas
+Checks AS16 to AS29 were added from the task reviews. AS30 to AS35 were run on
+a135b31, the fix wave after the whole-branch review. Vertex counts and areas
 are read from the annotation file, in level-0 pixels.
 
 **How Alt was driven.** AltSnap, a window mover, was running on the test
@@ -701,6 +702,35 @@ throughout.
   move after the key, because the repaint read
   `QGuiApplication::keyboardModifiers()`, which during a modifier's own key
   event still holds the state from before it.
+- **AS30 Panel against the measurements CSV: pass on a135b31.** Dragging one
+  vertex of a square across an edge turned the panel's Area to "unavailable
+  (self-intersecting)" on release, and dragging it back restored 829000 µm².
+  Undo and redo switched it correctly each way. The CSV agreed in each state
+  exported: crossed, an empty area with the note `self-intersecting`; uncrossed,
+  828555.89 µm²; after a brush stroke and an erase, 841812.79 µm² against
+  842000 µm² in the panel. A touching vertex (§5.1) was not produced.
+- **AS31 Long stroke with the properties panel visible: pass on a135b31.** The
+  AS18 stroke, paused at eight points, caught up with the pointer in 0.12 to
+  0.15 s at each. With the panel hidden the same stroke took 0.12 to 0.14 s, and
+  the capture itself accounts for part of that. The panel followed the stroke
+  and matched the CSV after it, 996286.74 µm². That the crossing test runs only
+  once, at release, cannot be seen from outside.
+- **AS32 Brush with the slide out of view: pass on a135b31.** The circle showed on
+  the empty view, the stroke was previewed while painted, and the release
+  committed that shape as one "Draw Polygon" step. The polygon lies off the
+  slide, as a wand click there does (§15).
+- **AS33 Wand click, then leaving at once: pass on a135b31.** With no delay after
+  the click, Alt+Tab kept the polygon 4 times of 4, `V` 4 of 4 and Ctrl+W 3 of 3,
+  the last still listed after reopening the slide. Whether the sample was still
+  pending when each exit came cannot be seen from outside.
+- **AS34 Preferences with two instances: pass on a135b31.** Ctrl+wheel in A stored
+  101 px and tolerance 40. B's Preferences still showed its own 40 px and 25. An
+  OK in B that changed only the user name stored the name, left 101 and 40 in
+  the store, and left B's circle at 40 px and A's at 101 px.
+- **AS35 Refused split on a new shape: pass on a135b31.** A wand drag that jumped
+  to tissue apart from its first sample showed "That stroke would leave the shape
+  in two pieces." and kept the first region. Over textured tissue the hole
+  message usually comes first, and a stroke shows only one.
 
 ## 12. Everywhere else
 
