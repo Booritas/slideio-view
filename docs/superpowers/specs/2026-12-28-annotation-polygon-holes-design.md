@@ -319,8 +319,9 @@ still a split, not a touch.
 **Stability (added during Task 2).** A result whose hole touches the outer
 ring or another hole -- any hole vertex exactly on another ring's boundary
 -- is accepted only when its rings are nested and do not cross, and the graph
-whose nodes are the rings and whose edges are the touch points between them
-has no cycle (two touches between one pair of rings is a cycle). Otherwise
+whose nodes are the rings AND the touch points, each touch point joined to
+every ring through it, has no cycle (two touches between one pair of rings
+is a cycle; two holes meeting the outer at one point are not). Otherwise
 the stamp is refused as a split. A first version re-read the result through
 Clipper and accepted it when it came back unchanged; that still accepted
 some point-joined shapes on which one harmless stamp in six was refused,
