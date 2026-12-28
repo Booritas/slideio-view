@@ -25,6 +25,7 @@ namespace slideio::viewer::core
 {
 class Annotation;
 class IBuiltLevelStore;
+struct PolygonGeometry;
 }
 
 namespace slideio::viewer::app
@@ -40,6 +41,7 @@ namespace slideio::viewer::ui
 
 class ViewportController;
 struct SceneOpenResult;
+enum class StrokeTarget;
 
 /// Whether an open discards the undo history or keeps it.
 ///
@@ -232,7 +234,7 @@ public:
     /// uses it.
     void setWandTolerance(int tolerance);
 
-    /// True while a tool drag, a move drag or a pending trace with the button
+    /// True while a tool drag, a move drag, a region stroke or a pending trace with the button
     /// held is in progress. Undo and redo are refused during one: the widget
     /// caches movingId and pending-shape state, and an undo that removed the
     /// annotation being dragged would leave those pointing at nothing.
@@ -300,6 +302,10 @@ signals:
     /// A move or delete was refused because the annotations are open read-only.
     /// Transient feedback only; `reason` is ready to show.
     void annotationEditBlocked(const QString& reason);
+    /// Ctrl+wheel changed the tool's size or tolerance. Not emitted by the
+    /// setters: those come from Preferences, which already knows the value.
+    void brushDiameterChanged(int diameterPx);
+    void wandToleranceChanged(int tolerance);
     /// The selected processing result was set or cleared from the viewport --
     /// a click, Escape, or an annotation taking the selection. The service's
     /// onChanged covers what arrives from its workers, not these.
@@ -318,6 +324,8 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     /// Escape in the text editor, which QLineEdit does not report.
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -406,6 +414,31 @@ private:
     /// edit that is saved with no undo step -- and the user's next Ctrl+Z then
     /// undoes something unrelated. Design spec 6.2.
     void recordBoxResize();
+
+    /// Starts a brush or wand stroke at a press whose target is `target` --
+    /// NewShape or EditSelected, never Refused. The caller has passed every
+    /// refusal.
+    void beginRegionStroke(QMouseEvent* event, StrokeTarget target);
+
+    /// Adds `stamp` to the live stroke's shape, or takes it away. A refused
+    /// stamp is dropped and the stroke goes on; the first refusal of a stroke
+    /// is reported, the rest are not.
+    void addRegionStamp(const core::PolygonGeometry& stamp);
+
+    /// Ends the live stroke and keeps what it made, as one undo step. Safe to
+    /// call with no stroke live.
+    ///
+    /// Release, focus loss, a tool change and a slide close all end here. An
+    /// edit has already been written to the model stamp by stamp, so a route
+    /// that forgets to call this leaves a change with no undo step.
+    void commitRegionStroke();
+
+    /// Ends the live stroke and drops what it made: Escape. An edited shape
+    /// goes back to how it was at the press. Safe to call with no stroke live.
+    void cancelRegionStroke();
+
+    /// The brush circle under the pointer. `painter` works in screen pixels.
+    void paintBrushCursor(QPainter& painter);
 
     /// Records one completed geometry edit: the annotation as it was, against
     /// what it is now. One per gesture, never one per mouse-move -- a single
