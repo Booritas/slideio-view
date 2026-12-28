@@ -52,6 +52,10 @@ struct StrokeTargetDecision
     StrokeTarget target = StrokeTarget::NewShape;
     /// Why the press was refused; empty otherwise.
     QString refusal;
+    /// Whether the refused press pans instead. A locked layer refuses a brush
+    /// press as it refuses a move, and that pans; the other refusals are about
+    /// the stroke itself, and start nothing.
+    bool pansWhenRefused = false;
 };
 
 [[nodiscard]] bool isRegionTool(AnnotationTool tool);

@@ -238,6 +238,9 @@ constexpr double kZoomOutFactor = 1.0 / 1.25;
 constexpr double kPanPixels = 20.0;
 constexpr double kWheelZoomFactor = 1.1;
 
+/// Everything still being drawn, and the brush circle.
+constexpr QColor kPreviewColor(0xE6, 0x7E, 0x22);
+
 QString readOnlyEditMessage()
 {
     return QCoreApplication::translate("ViewportWidget",
@@ -4809,7 +4812,7 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         // applyDragConstraints is deliberately not consulted: Shift squares a
         // box about an anchor and Alt doubles it from a centre, and neither
         // means anything for a tail-to-head drag (design spec 4.3).
-        painter.setPen(QPen(QColor(0xE6, 0x7E, 0x22), 2.0, Qt::DashLine));
+        painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawLine(toScreen(m_impl->drawAnchorSlide),
                          toScreen(m_impl->drawCurrentSlide));
@@ -4817,12 +4820,11 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
                && (m_impl->activeTool == AnnotationTool::Ruler || m_impl->activeTool == AnnotationTool::Angle)) {
         // The ruler, or the angle's first ray, with -- for the ruler -- its
         // live length, so the number is read while the end is still chosen.
-        const QColor previewColor(0xE6, 0x7E, 0x22);
-        painter.setPen(QPen(previewColor, 2.0, Qt::DashLine));
+        painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawLine(toScreen(m_impl->drawAnchorSlide), toScreen(m_impl->drawCurrentSlide));
         if (m_impl->activeTool == AnnotationTool::Ruler) {
-            paintRulerLabel(core::RulerGeometry{m_impl->drawAnchorSlide, m_impl->drawCurrentSlide}, previewColor);
+            paintRulerLabel(core::RulerGeometry{m_impl->drawAnchorSlide, m_impl->drawCurrentSlide}, kPreviewColor);
         }
     } else if (m_impl->drawing && m_impl->activeTool != AnnotationTool::Point
                && m_impl->activeTool != AnnotationTool::Text) {
@@ -4840,7 +4842,7 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         // preview paints as the line the user is in fact drawing.
         const core::AnnotationGeometry geometry =
             boxToolGeometry(m_impl->activeTool, m_impl->pendingDragBox());
-        painter.setPen(QPen(QColor(0xE6, 0x7E, 0x22), 2.0, Qt::DashLine));
+        painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawPath(screenPath(core::outline(geometry)));
     }
@@ -4848,19 +4850,17 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
     // A pending angle: both rays, the second following the cursor, with the
     // angle it would commit.
     if (m_impl->anglePending) {
-        const QColor previewColor(0xE6, 0x7E, 0x22);
         const core::AngleGeometry angle{m_impl->angleFirst, m_impl->angleVertex, m_impl->angleCursor};
-        painter.setPen(QPen(previewColor, 2.0, Qt::DashLine));
+        painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawLine(toScreen(angle.vertex), toScreen(angle.first));
         painter.drawLine(toScreen(angle.vertex), toScreen(angle.second));
-        paintAngleLabel(angle, previewColor);
+        paintAngleLabel(angle, kPreviewColor);
     }
 
     // The polygon or freehand line being traced, likewise not in the model yet.
     if (m_impl->pending.active && !m_impl->pending.vertices.empty()) {
-        const QColor previewColor(0xE6, 0x7E, 0x22);
-        QPen previewPen(previewColor, 2.0, Qt::DashLine);
+        QPen previewPen(kPreviewColor, 2.0, Qt::DashLine);
         previewPen.setJoinStyle(Qt::RoundJoin);
         previewPen.setCapStyle(Qt::RoundCap);
         painter.setPen(previewPen);
@@ -4883,7 +4883,7 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         if (m_impl->pending.closed && placed.size() >= 2) {
             // A fainter segment back to the first vertex, so the user can see
             // the shape they will get rather than guess it.
-            QColor ghost = previewColor;
+            QColor ghost = kPreviewColor;
             ghost.setAlpha(0x60);
             painter.setPen(QPen(ghost, 2.0, Qt::DotLine));
             painter.drawLine(cursor, placed.front());
@@ -4895,7 +4895,7 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         // nobody finds it. Same condition as the press handler's commit.
         if (m_impl->pending.closed && m_impl->pending.vertices.size() >= core::kMinPolygonVertices
             && closesOnFirstVertex(m_impl->pending.vertices.front(), m_impl->pending.cursorSlide, vp.scale())) {
-            painter.setBrush(QBrush(previewColor));
+            painter.setBrush(QBrush(kPreviewColor));
             painter.drawEllipse(placed.front(), kHitToleranceScreenPixels, kHitToleranceScreenPixels);
             painter.setBrush(Qt::NoBrush);
         }
@@ -4905,10 +4905,9 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
     // shape needs nothing here: it is in the model and changes there.
     if (m_impl->regionStroke.active && m_impl->regionStroke.target == StrokeTarget::NewShape
         && !m_impl->regionStroke.working.vertices.empty()) {
-        const QColor previewColor(0xE6, 0x7E, 0x22);
-        QColor fill = previewColor;
+        QColor fill = kPreviewColor;
         fill.setAlpha(0x40);
-        painter.setPen(QPen(previewColor, 2.0, Qt::DashLine));
+        painter.setPen(QPen(kPreviewColor, 2.0, Qt::DashLine));
         painter.setBrush(QBrush(fill));
         painter.drawPath(screenPath(core::outline(m_impl->regionStroke.working)));
         painter.setBrush(Qt::NoBrush);
@@ -4921,16 +4920,20 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
 
 void ViewportWidget::paintBrushCursor(QPainter& painter)
 {
-    const QColor previewColor(0xE6, 0x7E, 0x22);
-    // Asked of the keyboard, not of the last mouse event: the circle has to
-    // turn dashed when the key goes down, before the pointer moves.
-    const bool subtract = isSubtractModifier(QGuiApplication::keyboardModifiers());
-    painter.setPen(QPen(previewColor, 1.0, subtract ? Qt::DashLine : Qt::SolidLine));
+    // During a stroke, what the stroke does: its radius and its mode are fixed
+    // at the press, whatever the wheel and the keys do since. Idle, what the
+    // next one would do -- asked of the keyboard, not of the last mouse event,
+    // because the circle has to turn dashed before the pointer moves.
+    const Impl::RegionStroke& stroke = m_impl->regionStroke;
+    const bool live = stroke.active && m_impl->controller != nullptr;
+    const bool subtract = live ? stroke.subtract : isSubtractModifier(QGuiApplication::keyboardModifiers());
+    const double radius =
+        live ? stroke.radiusSlide * m_impl->controller->viewport().scale() : m_impl->brushDiameterPx * 0.5;
+    painter.setPen(QPen(kPreviewColor, 1.0, subtract ? Qt::DashLine : Qt::SolidLine));
     painter.setBrush(Qt::NoBrush);
-    const double radius = m_impl->brushDiameterPx * 0.5;
     painter.drawEllipse(m_impl->brushCursorPos, radius, radius);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QBrush(previewColor));
+    painter.setBrush(QBrush(kPreviewColor));
     painter.drawEllipse(m_impl->brushCursorPos, 1.0, 1.0);
     painter.setBrush(Qt::NoBrush);
 }
@@ -6086,14 +6089,18 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
             event->accept();
             return;
         }
+        // The selected shape's own geometry, not pressHitId, which is the
+        // topmost hit: a text or a marker lying on the region would otherwise
+        // turn a stroke inside it into a second polygon.
         const std::string& selectedId = m_impl->annotations->selectedId();
-        const bool pressInsideSelected = !pressHitId.empty() && pressHitId == selectedId;
-        const QString locked = lockRefusal(selectedId);
-        const StrokeTargetDecision decision = regionStrokeTarget(
-            m_impl->annotations->find(selectedId), pressInsideSelected, locked, event->modifiers());
-        const bool refusedByLock =
-            decision.target == StrokeTarget::Refused && !locked.isEmpty() && decision.refusal == locked;
-        if (decision.target == StrokeTarget::Refused && !refusedByLock) {
+        const core::Annotation* selected = m_impl->annotations->find(selectedId);
+        const double tolerance =
+            screenToleranceToSlide(kHitToleranceScreenPixels, m_impl->controller->viewport().scale());
+        const bool pressInsideSelected =
+            selected != nullptr && core::hitTest(selected->geometry(), m_impl->movePressSlide, tolerance);
+        const StrokeTargetDecision decision =
+            regionStrokeTarget(selected, pressInsideSelected, lockRefusal(selectedId), event->modifiers());
+        if (decision.target == StrokeTarget::Refused && !decision.pansWhenRefused) {
             emit annotationEditBlocked(decision.refusal);
             event->accept();
             return;
@@ -6101,9 +6108,8 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event)
         // The active layer matters only to a shape that will land on it; the
         // selected shape's own layer was asked above. Refused by either layer,
         // the press pans, as a refused drawing press and a refused move do.
-        const QString refusal = refusedByLock                                ? locked
-                                : decision.target == StrokeTarget::NewShape ? activeLayerRefusal()
-                                                                             : QString();
+        const QString refusal =
+            decision.target == StrokeTarget::NewShape ? activeLayerRefusal() : decision.refusal;
         if (refusal.isEmpty()) {
             beginRegionStroke(event, decision.target);
             event->accept();
