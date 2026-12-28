@@ -25,8 +25,9 @@ struct ShapeMetrics
     /// outer ring's less its holes'.
     /// Never a number the application cannot stand behind.
     std::optional<double> area;
-    /// Perimeter for a closed shape, hole boundaries included, total length for an open one. `closed`
-    /// says which word a caller should use.
+    /// Perimeter for a closed shape, total length for an open one. `closed`
+    /// says which word a caller should use. A region's perimeter includes the
+    /// boundaries of its holes.
     double outlineLength = 0.0;
     bool closed = false;
     /// Why `area` is missing, when it is. NOT a general statement that the

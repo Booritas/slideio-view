@@ -807,6 +807,19 @@ TEST_CASE("a hole edge cutting across a concave notch is not nested", "[core][An
     CHECK(ringsNested(ell, {Ring{PointF{8.0, 5.0}, PointF{4.0, 4.0}, PointF{5.0, 8.0}, PointF{2.0, 2.0}}}));
 }
 
+TEST_CASE("a hole covering a notch through the outer ring's own vertices is not nested",
+          "[core][AnnotationGeometry][Region]")
+{
+    // The hole's edge y = 5 leaves the outer ring at its vertex (7, 5) and
+    // returns at (3, 5). Every hole vertex is strictly inside, but the notch's
+    // apex (5, 3) is strictly inside the hole.
+    const Ring notched{PointF{0.0, 0.0}, PointF{10.0, 0.0}, PointF{10.0, 10.0}, PointF{6.0, 10.0}, PointF{7.0, 5.0},
+                       PointF{5.0, 3.0}, PointF{3.0, 5.0}, PointF{4.0, 10.0}, PointF{0.0, 10.0}};
+    CHECK_FALSE(ringsNested(notched, {Ring{PointF{1.0, 1.0}, PointF{9.0, 1.0}, PointF{9.0, 5.0}, PointF{1.0, 5.0}}}));
+    // Ending at the apex, the hole only touches it.
+    CHECK(ringsNested(notched, {Ring{PointF{1.0, 1.0}, PointF{9.0, 1.0}, PointF{9.0, 3.0}, PointF{1.0, 3.0}}}));
+}
+
 TEST_CASE("a hole inscribed in another is not nested, holes that touch are", "[core][AnnotationGeometry][Region]")
 {
     const Ring outer = square(0.0, 0.0, 10.0);

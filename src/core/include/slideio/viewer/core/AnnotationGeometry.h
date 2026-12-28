@@ -150,10 +150,10 @@ struct RegionGeometry
     std::vector<Ring> holes;
 };
 
-/// Fewer vertices than this cannot describe the shape: a closed polygon needs
-/// three, as does every ring of a region, an open path two. Enforced by the drawing tool at commit and by the
-/// serializer on both read and write, so the application cannot produce a file
-/// it would refuse to open.
+/// Fewer vertices than this cannot describe the shape. A closed polygon needs
+/// three, and so does every ring of a region; an open path needs two. Enforced
+/// by the drawing tool at commit and by the serializer on both read and write,
+/// so the application cannot produce a file it would refuse to open.
 constexpr std::size_t kMinPolygonVertices = 3;
 constexpr std::size_t kMinPolylineVertices = 2;
 
@@ -282,9 +282,14 @@ struct RingSet
 /// - an edge joining two vertices on the outer boundary has its midpoint
 ///   inside or on it, or it would cut across a concave notch;
 /// - no vertex, and no midpoint of an edge joining two vertices on another
-///   hole's boundary, is strictly inside that other hole.
+///   hole's boundary, is strictly inside that other hole;
+/// - no vertex of `outer` is strictly inside the hole, or the hole would cover
+///   something outside the region.
 ///
-/// Says nothing about edges that cross; isSelfIntersecting() does.
+/// Says nothing about edges that cross; isSelfIntersecting() does. Known gap
+/// of the two together: a hole edge that leaves and returns exactly through
+/// vertices of `outer`, while no vertex of `outer` is strictly inside the hole,
+/// is not caught.
 [[nodiscard]] bool ringsNested(const Ring& outer, const std::vector<Ring>& holes);
 
 } // namespace slideio::viewer::core
