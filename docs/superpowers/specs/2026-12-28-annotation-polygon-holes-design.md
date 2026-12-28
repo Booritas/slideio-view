@@ -515,7 +515,7 @@ Against the installed build:
 
 Run against the installed build of b41d4a5 on `JP2K-33003-1.svs` at the fit
 zoom of 7.5%, driven with synthetic input. **12 of 13 pass, and AT6 passes in
-part, with one defect found.** Areas in px² are read from the annotation file.
+part, with one defect found**, since fixed and AT6 re-run (end of this section). Areas in px² are read from the annotation file.
 Alt was tested with the real key held and the button messages posted to the
 window, because AltSnap takes Alt+drag on this desktop, as in group AS.
 
@@ -581,7 +581,30 @@ so such touches are ordinary there and not a rounding rarity. Deferred finding
 ring was accepted when no other ring touched, and stored with its area withheld.
 Every vertex of a ring that lies exactly on another of its own edges is now
 inserted into that edge before un-pinching, so the ring is cut there like at a
-repeated vertex. The right wall has not been dragged again on the fixed build.
+repeated vertex.
+
+**AT6 re-run on the fixed build, 2026-12-28: pass.** Build of 8ec4d91, same
+slide, spots, tolerance 21, fit zoom and 120 px drags, run twice with identical
+counts. Samples that grew the region, of 15 per spot:
+
+| Spot | b41d4a5 | 8ec4d91 | Holes now |
+|---|---|---|---|
+| wall, left | 0 | 0 | 0 |
+| wall, bottom | 9 | 9 | 7 |
+| wall, top | 8 | 8 | 4 |
+| wall, right | 0 | 10 | 61 |
+| fat, left | 4 | 4 | 4 |
+| fat, below | 11 | 11 | 4 |
+| node, top left | 1 | 2 | 8 |
+| stroma, right | 2 | 2 | 0 |
+| **total of 120** | **35** | **46** | |
+
+The right wall is now one region of 8 352 992 px² net, computed from the
+annotation file; the panel was not read. The clicks recorded for the table of exact refusals above, put through the fixed
+`core::regionUnion`, give 1 refusal of 15 there instead of 13; the other two
+spots are unchanged at 1 and 0. Both remaining refusals are real: the sample is
+a separate piece, and still is when both shapes are grown by 0.01 px. The left
+wall adds nothing on any build: its first sample is a speck of 1 682 px².
 
 The file AT3 left after autosave, `schemaVersion` 1:
 
