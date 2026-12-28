@@ -1,6 +1,7 @@
 #include "slideio/viewer/ui/StatusBarManager.h"
 
 #include <QLabel>
+#include <QMenu>
 #include <QProgressBar>
 #include <QStatusBar>
 
@@ -65,6 +66,17 @@ void StatusBarManager::setup(QStatusBar* statusBar)
     m_stainLabel = new QLabel(QString(), m_statusBar);
     m_stainLabel->setVisible(false);
     m_statusBar->addPermanentWidget(m_stainLabel);
+
+    m_automationLabel = new QLabel(QString(), m_statusBar);
+    m_automationLabel->setVisible(false);
+    m_automationLabel->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_automationLabel, &QLabel::customContextMenuRequested, this, [this](const QPoint& at) {
+        QMenu menu(m_automationLabel);
+        connect(menu.addAction(tr("Disconnect clients")), &QAction::triggered, this,
+                &StatusBarManager::disconnectAutomationClientsRequested);
+        menu.exec(m_automationLabel->mapToGlobal(at));
+    });
+    m_statusBar->addPermanentWidget(m_automationLabel);
 
     m_loadingIndicator = new QProgressBar(m_statusBar);
     m_loadingIndicator->setMaximumWidth(100);
@@ -153,6 +165,16 @@ void StatusBarManager::setActiveLayerName(const QString& name)
     }
     m_layerLabel->setText(tr("Layer: %1").arg(name));
     m_layerLabel->setVisible(!name.isEmpty());
+}
+
+void StatusBarManager::setAutomationClientCount(int count)
+{
+    if (m_automationLabel == nullptr) {
+        return;
+    }
+    // Two strings, not %n: no translator is installed, so "(s)" would be shown as it is.
+    m_automationLabel->setText(count == 1 ? tr("Automation: 1 client") : tr("Automation: %1 clients").arg(count));
+    m_automationLabel->setVisible(count > 0);
 }
 
 void StatusBarManager::showTransientMessage(const QString& text)

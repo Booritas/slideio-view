@@ -35,6 +35,9 @@ add_library(slideio-viewer-ui STATIC
     src/AnnotationSettings.cpp
     src/AppPaths.cpp
     src/BuiltLevelCacheSettings.cpp
+    src/AutomationSettings.cpp
+    src/AutomationJson.cpp
+    src/AutomationCommands.cpp
     src/AssociatedImageWindow.cpp
     src/ColorProfilePolicy.cpp
     src/DriverFilters.cpp

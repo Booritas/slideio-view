@@ -67,10 +67,14 @@ add_executable(slideio-viewer-app-tests
     app/AnnotationEditingTest.cpp
     app/WorkspaceSwitchTest.cpp
     app/ResultsOverlayServiceTest.cpp
+    app/JsonRpcTest.cpp
+    app/AutomationInstanceFileTest.cpp
+    app/AutomationServerTest.cpp
 )
 
 target_link_libraries(slideio-viewer-app-tests
-    PRIVATE slideio-viewer-app Catch2::Catch2WithMain Qt6::Core
+    # Qt6::Network for the QLocalSocket clients in AutomationServerTest.
+    PRIVATE slideio-viewer-app Catch2::Catch2WithMain Qt6::Core Qt6::Network
 )
 
 add_test(NAME app-tests COMMAND slideio-viewer-app-tests)
@@ -106,6 +110,8 @@ add_test(NAME infra-tests COMMAND slideio-viewer-infra-tests)
 add_executable(slideio-viewer-ui-tests
     ui/AboutInfoTest.cpp
     ui/BuiltLevelCacheSettingsTest.cpp
+    ui/AutomationSettingsTest.cpp
+    ui/AutomationJsonTest.cpp
     ui/AnnotationCountExportTest.cpp
     ui/CsvFormatTest.cpp
     ui/AnnotationMeasurementExportTest.cpp

@@ -14,6 +14,7 @@
 #include <QRectF>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -95,6 +96,10 @@ public:
     void closeSlide();
     bool isSlideOpen() const;
     const std::string& currentFilePath() const;
+    /// The driver the current file was opened with, empty for auto-detect. Pass
+    /// it to openScene() to show another scene of the same file: auto-detection
+    /// is unreliable for a directory slide.
+    [[nodiscard]] std::string currentFileDriver() const;
 
     // The open slide's content-derived identity (core::computeSlideId), cached
     // from the background open worker that already computed it -- callers must
@@ -127,6 +132,33 @@ public:
     /// its annotation by one event-loop turn when an undo removes it while the
     /// double-click is already queued.
     void showAnnotation(const std::string& id);
+
+    /// Brings a slide rectangle into view, centred, with `marginFraction` of
+    /// it left around it. A no-op with no slide open.
+    void showRect(const core::RectF& target, double marginFraction);
+
+    /// Centres the view on a slide point at `scale` screen pixels per slide
+    /// pixel, clamped to the zoom limits. A no-op with no slide open.
+    void setView(double centerX, double centerY, double scale);
+
+    /// What the last painted frame reported through frameRendered(). It lags a
+    /// navigation until the next paint, and is false from a slide's opening
+    /// until its first frame. With no slide open it describes the empty frame,
+    /// which has nothing to wait for and reports true.
+    [[nodiscard]] bool lastFrameComplete() const;
+
+    /// Leaves the processing results and the annotations out of every frame
+    /// while true. Does not repaint; reset when the slide closes.
+    void setOverlaysSuppressed(bool suppressed);
+
+    /// Hands `done` a picture of the viewport in device pixels once a frame is
+    /// complete, or after `waitMs` with whatever is there. `complete` describes
+    /// the picture itself, so one taken at the deadline can still be complete.
+    /// Every request keeps its own deadline, however many are waiting.
+    /// `done` runs on the UI thread, never inside paintGL. With no slide open
+    /// it runs at once with a null image, and closing the slide does the same
+    /// to the requests still waiting.
+    void requestSnapshot(int waitMs, bool overlays, std::function<void(const QImage& image, bool complete)> done);
 
     void setActualPixels();
     void zoomIn();
@@ -322,6 +354,15 @@ signals:
     /// a click, Escape, or an annotation taking the selection. The service's
     /// onChanged covers what arrives from its workers, not these.
     void resultsSelectionChanged();
+    /// The last thing every paintGL does. `complete` is false while a visible
+    /// tile was skipped or a texture upload is still pending. A built level
+    /// drawn from its stand-ins is not a skipped tile. Emitted INSIDE paintGL:
+    /// a listener that wants to render or grab must queue it.
+    void frameRendered(bool complete);
+    /// setZSlice() or setTFrame() changed the plane shown.
+    void zTChanged(int z, int t);
+    /// setChannelSettings() applied new settings to the open slide.
+    void channelSettingsChanged();
 
 protected:
     void initializeGL() override;
@@ -346,6 +387,16 @@ private:
     /// view to restore. Every open calls this after deciding what to keep;
     /// closeSlide() is the explicit close and resets both first.
     void releaseSlide();
+
+    /// Records and announces whether the frame just painted was complete.
+    /// Every return from paintGL goes through it, or a waiting snapshot would
+    /// sit out its whole deadline over a frame that had nothing to wait for.
+    void reportFrame(bool complete);
+
+    /// Grabs the picture for the waiting snapshot requests and answers them.
+    /// A request whose picture came out incomplete goes back to waiting until
+    /// its own deadline has passed. Never call it inside paintGL.
+    void completeSnapshots();
 
     void updateCursor();
 

@@ -18,6 +18,11 @@ public:
     ~ChannelMixerPanel() override;
 
     void setChannels(const std::vector<core::ChannelInfo>& channels);
+    /// New settings for the channels already shown, as if edited here row by
+    /// row: emits channelSettingsChanged. Unlike setChannels it leaves the
+    /// open-time values alone, so Reset All still restores those. Ignored when
+    /// the count is not the panel's.
+    void applyChannelSettings(const std::vector<core::ChannelInfo>& channels);
     void clearChannels();
     /// A line above the channel list saying what the channels are when they
     /// are not the file's own (a stain separation). Empty hides it. Not the

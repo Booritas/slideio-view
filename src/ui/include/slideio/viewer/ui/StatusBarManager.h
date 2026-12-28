@@ -43,6 +43,13 @@ public:
     /// permanent indicators are unaffected.
     void showTransientMessage(const QString& text);
 
+    /// "Automation: 1 client", "Automation: 2 clients"; hidden at 0.
+    void setAutomationClientCount(int count);
+
+signals:
+    /// "Disconnect clients" on the automation indicator's context menu.
+    void disconnectAutomationClientsRequested();
+
 private:
     QStatusBar* m_statusBar;
     QLabel* m_cursorLabel;
@@ -51,6 +58,7 @@ private:
     QLabel* m_layerLabel = nullptr;
     QLabel* m_colorLabel;
     QLabel* m_stainLabel = nullptr;
+    QLabel* m_automationLabel = nullptr;
     QProgressBar* m_loadingIndicator;
 };
 
