@@ -3,6 +3,8 @@
 #include "slideio/viewer/core/AnnotationSerialization.h"
 #include "slideio/viewer/core/Iso8601.h"
 
+#include <nlohmann/json.hpp>
+
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -1309,4 +1311,98 @@ TEST_CASE("a file whose header cannot be read has none", "[core][AnnotationSeria
     REQUIRE(bare.has_value());
     CHECK(bare->sceneIndex == 2);
     CHECK(bare->path.empty());
+}
+
+namespace
+{
+
+Ring square(double x0, double y0, double side)
+{
+    return Ring{PointF{x0, y0}, PointF{x0 + side, y0}, PointF{x0 + side, y0 + side}, PointF{x0, y0 + side}};
+}
+
+/// A 10 x 10 square with a 2 x 2 hole in its middle.
+RegionGeometry holed()
+{
+    return RegionGeometry{square(0.0, 0.0, 10.0), {square(4.0, 4.0, 2.0)}};
+}
+
+AnnotationDocument documentHolding(const AnnotationGeometry& geometry)
+{
+    AnnotationDocument document = makeDocument();
+    document.annotations.clear();
+    document.annotations.emplace_back("g1", geometry);
+    return document;
+}
+
+constexpr const char* kOuterJson = R"([{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":10}])";
+
+} // namespace
+
+TEST_CASE("a region round-trips with its holes", "[core][AnnotationSerialization][Region]")
+{
+    RegionGeometry region = holed();
+    region.outer[2].x = 10.25;
+    region.holes.push_back(square(1.0, 1.0, 1.0));
+
+    const std::string text = serializeAnnotationDocument(documentHolding(region));
+    REQUIRE_FALSE(text.empty());
+    const ParseResult result = parseAnnotationDocument(text);
+    REQUIRE(result.error == ParseError::None);
+    CHECK(result.document.schemaVersion == 1);
+    REQUIRE(result.document.annotations.size() == 1);
+    const Annotation& read = result.document.annotations.front();
+    REQUIRE(std::holds_alternative<RegionGeometry>(read.geometry()));
+    CHECK(sameRingSet(*ringSetOf(read.geometry()), RingSet{region.outer, region.holes}));
+}
+
+TEST_CASE("the geometry type name of a region is region", "[core][AnnotationSerialization][Region]")
+{
+    const nlohmann::json file = nlohmann::json::parse(serializeAnnotationDocument(documentHolding(holed())));
+    const nlohmann::json& annotation = file.at("annotations").at(0);
+    CHECK(annotation.at("type") == "region");
+    CHECK(annotation.at("geometry").at("type") == "region");
+    CHECK(annotation.at("geometry").at("outer").size() == 4);
+    REQUIRE(annotation.at("geometry").at("holes").size() == 1);
+    CHECK(annotation.at("geometry").at("holes").at(0).at(0) == nlohmann::json{{"x", 4.0}, {"y", 4.0}});
+}
+
+TEST_CASE("a region with a two-vertex hole refuses to serialize and to parse",
+          "[core][AnnotationSerialization][Region]")
+{
+    RegionGeometry region = holed();
+    region.holes[0].resize(2);
+    CHECK(serializeAnnotationDocument(documentHolding(region)).empty());
+
+    const ParseResult result = parseAnnotationDocument(documentWithGeometry(
+        std::string(R"({"type":"region","outer":)") + kOuterJson + R"(,"holes":[[{"x":4,"y":4},{"x":5,"y":4}]]})"));
+    CHECK(result.error != ParseError::None);
+    CHECK(result.message.find("geometry.holes[0] has fewer than 3 points") != std::string::npos);
+}
+
+TEST_CASE("a region with no holes refuses to serialize and to parse", "[core][AnnotationSerialization][Region]")
+{
+    CHECK(serializeAnnotationDocument(documentHolding(RegionGeometry{square(0.0, 0.0, 10.0), {}})).empty());
+
+    const ParseResult result = parseAnnotationDocument(
+        documentWithGeometry(std::string(R"({"type":"region","outer":)") + kOuterJson + R"(,"holes":[]})"));
+    CHECK(result.error != ParseError::None);
+    CHECK(result.message.find("a region without holes is a polygon") != std::string::npos);
+}
+
+TEST_CASE("a region with a short outer ring or a non-finite point is refused",
+          "[core][AnnotationSerialization][Region]")
+{
+    RegionGeometry shortOuter = holed();
+    shortOuter.outer.resize(2);
+    CHECK(serializeAnnotationDocument(documentHolding(shortOuter)).empty());
+
+    RegionGeometry notFinite = holed();
+    notFinite.holes[0][1].y = std::nan("");
+    CHECK(serializeAnnotationDocument(documentHolding(notFinite)).empty());
+
+    const ParseResult result = parseAnnotationDocument(documentWithGeometry(
+        std::string(R"({"type":"region","outer":[{"x":0,"y":0},{"x":1,"y":0}],"holes":[)") + kOuterJson + "]}"));
+    CHECK(result.error != ParseError::None);
+    CHECK(result.message.find("geometry.outer has fewer than 3 points") != std::string::npos);
 }

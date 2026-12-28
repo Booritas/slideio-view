@@ -3,6 +3,7 @@
 #include "slideio/viewer/core/Types.h"
 
 #include <cstddef>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -105,6 +106,7 @@ enum class AnnotationType
     Text,
     Ruler,
     Angle,
+    Region,
 };
 
 /// A sequence of vertices, closed into a polygon (FR-ANN-03) or left open as a
@@ -125,8 +127,31 @@ struct PolygonGeometry
     bool closed = true;
 };
 
+/// A closed sequence of vertices, the last joined back to the first.
+using Ring = std::vector<PointF>;
+
+/// A closed polygon with holes (FR-ANN-03 as QuPath's brush produces it).
+/// `outer` is the boundary; each hole is a ring inside it, nested in no other
+/// hole. Rings may touch at a vertex. Winding is not significant: every reader
+/// is even-odd.
+///
+/// INVARIANT: `holes` is never empty in the model or on disk. A region whose
+/// last hole is removed becomes a PolygonGeometry -- build one through
+/// normalizedRegion(), which keeps this by construction. The serializer
+/// refuses to write a region without holes, as it refuses a polygon below
+/// kMinPolygonVertices.
+///
+/// Its own alternative rather than a `holes` field on PolygonGeometry: an
+/// older build would read such a polygon, ignore the field, and write it back
+/// with every hole filled. A type name it does not know is refused instead.
+struct RegionGeometry
+{
+    Ring outer;
+    std::vector<Ring> holes;
+};
+
 /// Fewer vertices than this cannot describe the shape: a closed polygon needs
-/// three, an open path two. Enforced by the drawing tool at commit and by the
+/// three, as does every ring of a region, an open path two. Enforced by the drawing tool at commit and by the
 /// serializer on both read and write, so the application cannot produce a file
 /// it would refuse to open.
 constexpr std::size_t kMinPolygonVertices = 3;
@@ -147,7 +172,7 @@ constexpr std::size_t kEllipseOutlineVertices = 512;
 // placeholder Annotation to parse into.
 using AnnotationGeometry = std::variant<RectangleGeometry, PolygonGeometry, EllipseGeometry,
                                         PointGeometry, ArrowGeometry, TextGeometry, RulerGeometry,
-                                        AngleGeometry>;
+                                        AngleGeometry, RegionGeometry>;
 
 /// Always positive-extent: a shape built from an inverted drag is normalised.
 [[nodiscard]] RectF boundingBox(const AnnotationGeometry& geom);
@@ -163,8 +188,14 @@ using AnnotationGeometry = std::variant<RectangleGeometry, PolygonGeometry, Elli
 [[nodiscard]] bool hitTest(const AnnotationGeometry& geom, PointF point,
                            double toleranceSlideUnits);
 
-/// The shape as a sequence of points to stroke, in order, plus whether the
-/// last point joins back to the first.
+/// hitTest() of the outer ring alone: for a region a point in a hole counts as
+/// inside, for every other shape this is hitTest(). What decides whether the
+/// brush is aimed at the selected region -- by hitTest() a press in a hole would
+/// be outside it, and brushing a hole closed would start a new shape.
+[[nodiscard]] bool hitTestOuter(const AnnotationGeometry& geometry, PointF point, double toleranceSlideUnits);
+
+/// The shape as rings of points to stroke, in order, plus whether each ring's
+/// last point joins back to its first.
 ///
 /// This is the whole of what the painter needs to know about a geometry, and
 /// it is plain data: the Qt-side conversion to a QPainterPath is a loop with
@@ -173,7 +204,9 @@ using AnnotationGeometry = std::variant<RectangleGeometry, PolygonGeometry, Elli
 /// QApplication, so nothing inside a widget can be covered.
 struct Outline
 {
-    std::vector<PointF> points;
+    /// rings[0] is the path or the outer ring; rings[1..] are holes. outline()
+    /// always gives at least one, and an open shape has exactly one.
+    std::vector<Ring> rings;
     bool closed = true;
 };
 
@@ -218,5 +251,36 @@ struct Outline
 /// the caller needs. A future use that needs real convexity must not reach for
 /// this.
 [[nodiscard]] bool hasWellDefinedArea(const AnnotationGeometry& geom);
+
+/// An outer ring and its holes as a working value: unlike a RegionGeometry it
+/// may have no holes. What the brush edits.
+struct RingSet
+{
+    Ring outer;
+    std::vector<Ring> holes;
+};
+
+/// The geometry a ring set is stored as: a PolygonGeometry when `holes` is
+/// empty, else a RegionGeometry. The only way a closed area that may have
+/// holes should be built, so RegionGeometry's invariant holds by construction.
+[[nodiscard]] AnnotationGeometry normalizedRegion(Ring outer, std::vector<Ring> holes);
+
+/// The rings of a closed polygon or a region, as stored; nullopt for every
+/// other shape, an open polyline included.
+[[nodiscard]] std::optional<RingSet> ringSetOf(const AnnotationGeometry& geometry);
+
+/// Exact equality, vertex for vertex, with the holes in the same order: did an
+/// edit change anything? The ring-set counterpart of sameVertices().
+[[nodiscard]] bool sameRingSet(const RingSet& a, const RingSet& b);
+
+/// True when every hole lies inside `outer` and inside no other hole.
+///
+/// A hole is inside a ring when its first vertex that is NOT on that ring's
+/// boundary is inside it, even-odd: rings may touch, and a vertex on the
+/// boundary says nothing about which side the hole is on. A hole whose every
+/// vertex is on the boundary is degenerate and fails.
+///
+/// Says nothing about edges that cross; isSelfIntersecting() does.
+[[nodiscard]] bool ringsNested(const Ring& outer, const std::vector<Ring>& holes);
 
 } // namespace slideio::viewer::core

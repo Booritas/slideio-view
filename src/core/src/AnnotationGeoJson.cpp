@@ -40,29 +40,29 @@ json positions(const std::vector<PointF>& points)
     return result;
 }
 
-/// The points a shape is written from: its outline, unless the outline has
+/// The points a path or ring is written from: its outline, unless that has
 /// dropped so many duplicates that GeoJSON could not hold it. Then the stored
 /// vertices, which the serializer guarantees number at least the minimum for
 /// their kind -- so nothing is ever dropped, only written as it was stored.
-std::vector<PointF> exportPoints(const PolygonGeometry& poly)
+Ring exportPoints(const Ring& stored, bool closed)
 {
-    const Outline shape = outline(poly);
-    const std::size_t minimum = poly.closed ? kMinPolygonVertices : kMinPolylineVertices;
-    return shape.points.size() < minimum ? poly.vertices : shape.points;
+    Ring points = outline(PolygonGeometry{stored, closed}).rings[0];
+    const std::size_t minimum = closed ? kMinPolygonVertices : kMinPolylineVertices;
+    return points.size() < minimum ? stored : points;
 }
 
-json ring(std::vector<PointF> points)
+/// The outer ring first, then the holes, as RFC 7946 orders them.
+json polygonGeometry(std::vector<Ring> rings)
 {
-    // RFC 7946: a linear ring ends where it starts.
-    if (!points.empty()) {
-        points.push_back(points.front());
+    json coordinates = json::array();
+    for (Ring& ring : rings) {
+        // RFC 7946: a linear ring ends where it starts.
+        if (!ring.empty()) {
+            ring.push_back(ring.front());
+        }
+        coordinates.push_back(positions(ring));
     }
-    return json::array({positions(points)});
-}
-
-json polygonGeometry(std::vector<PointF> points)
-{
-    return json{{"type", "Polygon"}, {"coordinates", ring(std::move(points))}};
+    return json{{"type", "Polygon"}, {"coordinates", std::move(coordinates)}};
 }
 
 json lineGeometry(const std::vector<PointF>& points)
@@ -77,17 +77,25 @@ struct GeometryVisitor
 {
     json operator()(const RectangleGeometry& shape) const
     {
-        return polygonGeometry(outline(shape).points);
+        return polygonGeometry(outline(shape).rings);
     }
     json operator()(const EllipseGeometry& shape) const
     {
         // The 512-gon outline() already is. GeoJSON has no ellipse.
-        return polygonGeometry(outline(shape).points);
+        return polygonGeometry(outline(shape).rings);
     }
     json operator()(const PolygonGeometry& shape) const
     {
-        return shape.closed ? polygonGeometry(exportPoints(shape))
-                            : lineGeometry(exportPoints(shape));
+        const Ring points = exportPoints(shape.vertices, shape.closed);
+        return shape.closed ? polygonGeometry({points}) : lineGeometry(points);
+    }
+    json operator()(const RegionGeometry& shape) const
+    {
+        std::vector<Ring> rings{exportPoints(shape.outer, true)};
+        for (const Ring& hole : shape.holes) {
+            rings.push_back(exportPoints(hole, true));
+        }
+        return polygonGeometry(std::move(rings));
     }
     json operator()(const PointGeometry& shape) const
     {
@@ -103,17 +111,17 @@ struct GeometryVisitor
     // them a ruler and an angle rather than an ordinary line on the way back.
     json operator()(const RulerGeometry& shape) const
     {
-        return lineGeometry(outline(shape).points);
+        return lineGeometry(outline(shape).rings[0]);
     }
     json operator()(const AngleGeometry& shape) const
     {
-        return lineGeometry(outline(shape).points);
+        return lineGeometry(outline(shape).rings[0]);
     }
     json operator()(const ArrowGeometry& shape) const
     {
         // Tail first, head second: the order is the arrow's direction, and it
         // is all GeoJSON can keep of it.
-        return lineGeometry(outline(shape).points);
+        return lineGeometry(outline(shape).rings[0]);
     }
 };
 
@@ -183,9 +191,11 @@ json provenance(const GeoJsonExportContext& context, const std::string& exported
 
 bool allFinite(const Outline& shape)
 {
-    for (const PointF& point : shape.points) {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
-            return false;
+    for (const Ring& ring : shape.rings) {
+        for (const PointF& point : ring) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+                return false;
+            }
         }
     }
     return true;
@@ -695,13 +705,16 @@ std::string partSeed(const std::string& featureId, const AnnotationGeometry& par
     static_assert(sizeof(double) == sizeof(std::uint64_t));
     constexpr char kHex[] = "0123456789abcdef";
     std::string seed = featureId;
-    for (const PointF& point : outline(part).points) {
-        for (const double value : {point.x, point.y}) {
-            std::uint64_t bits = 0;
-            std::memcpy(&bits, &value, sizeof(bits));
-            seed += kSeedSeparator;
-            for (int shift = 60; shift >= 0; shift -= 4) {
-                seed += kHex[(bits >> shift) & 0xF];
+    const Outline shape = outline(part);
+    for (const Ring& ring : shape.rings) {
+        for (const PointF& point : ring) {
+            for (const double value : {point.x, point.y}) {
+                std::uint64_t bits = 0;
+                std::memcpy(&bits, &value, sizeof(bits));
+                seed += kSeedSeparator;
+                for (int shift = 60; shift >= 0; shift -= 4) {
+                    seed += kHex[(bits >> shift) & 0xF];
+                }
             }
         }
     }

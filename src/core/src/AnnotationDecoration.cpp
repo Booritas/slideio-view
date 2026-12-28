@@ -28,6 +28,11 @@ std::optional<ScreenDecoration> decorationFor(const PolygonGeometry&, double, do
     return std::nullopt;
 }
 
+std::optional<ScreenDecoration> decorationFor(const RegionGeometry&, double, double)
+{
+    return std::nullopt;
+}
+
 std::optional<ScreenDecoration> decorationFor(const PointGeometry& marker, double,
                                               double discRadiusScreenPixels)
 {

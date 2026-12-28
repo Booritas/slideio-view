@@ -4,8 +4,10 @@
 #include "slideio/viewer/core/AnnotationGeometry.h"
 #include "slideio/viewer/core/AnnotationMeasurement.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace slideio::viewer;
@@ -15,12 +17,12 @@ namespace
 
 core::Outline closedOutline(std::vector<core::PointF> points)
 {
-    return core::Outline{std::move(points), true};
+    return core::Outline{{std::move(points)}, true};
 }
 
 core::Outline openOutline(std::vector<core::PointF> points)
 {
-    return core::Outline{std::move(points), false};
+    return core::Outline{{std::move(points)}, false};
 }
 
 } // namespace
@@ -620,4 +622,108 @@ TEST_CASE("measure() carries an angle's degrees and nothing else's", "[core][Ann
     CHECK(*metrics.angleDegrees == Catch::Approx(90.0));
     CHECK_FALSE(core::measure(core::ArrowGeometry{core::PointF{0, 0}, core::PointF{1, 1}}, core::PixelSize{})
                     .angleDegrees.has_value());
+}
+
+namespace
+{
+
+core::Ring square(double x0, double y0, double side)
+{
+    return core::Ring{{x0, y0}, {x0 + side, y0}, {x0 + side, y0 + side}, {x0, y0 + side}};
+}
+
+/// A 10 x 10 square with `holes` cut out of it.
+core::RegionGeometry holedBy(std::vector<core::Ring> holes)
+{
+    return core::RegionGeometry{square(0.0, 0.0, 10.0), std::move(holes)};
+}
+
+} // namespace
+
+TEST_CASE("a region's area is the outer minus its holes and its perimeter counts every ring",
+          "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics one = core::measure(holedBy({square(4.0, 4.0, 2.0)}), core::PixelSize{});
+    REQUIRE(one.area.has_value());
+    CHECK(*one.area == Catch::Approx(96.0));
+    CHECK(one.outlineLength == Catch::Approx(48.0));
+    CHECK(one.closed);
+    CHECK_FALSE(one.selfIntersecting);
+
+    const core::ShapeMetrics two =
+        core::measure(holedBy({square(1.0, 1.0, 1.0), square(7.0, 7.0, 2.0)}), core::PixelSize{});
+    REQUIRE(two.area.has_value());
+    CHECK(*two.area == Catch::Approx(95.0));
+}
+
+TEST_CASE("a hole wound against the outer ring is still subtracted", "[core][AnnotationMeasurement][Region]")
+{
+    core::Ring reversed = square(4.0, 4.0, 2.0);
+    std::reverse(reversed.begin(), reversed.end());
+    const core::ShapeMetrics metrics = core::measure(holedBy({reversed}), core::PixelSize{});
+    REQUIRE(metrics.area.has_value());
+    CHECK(*metrics.area == Catch::Approx(96.0));
+}
+
+TEST_CASE("a hole touching the outer ring at a vertex still measures", "[core][AnnotationMeasurement][Region]")
+{
+    const core::Ring diamond{{0.0, 5.0}, {2.0, 3.0}, {4.0, 5.0}, {2.0, 7.0}};
+    const core::ShapeMetrics metrics = core::measure(holedBy({diamond}), core::PixelSize{});
+    REQUIRE(metrics.area.has_value());
+    CHECK(*metrics.area == Catch::Approx(92.0));
+    CHECK_FALSE(metrics.selfIntersecting);
+}
+
+TEST_CASE("two holes touching each other at a vertex still measure", "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics metrics =
+        core::measure(holedBy({square(2.0, 2.0, 2.0), square(4.0, 4.0, 2.0)}), core::PixelSize{});
+    REQUIRE(metrics.area.has_value());
+    CHECK(*metrics.area == Catch::Approx(92.0));
+    CHECK_FALSE(metrics.selfIntersecting);
+}
+
+TEST_CASE("a hole crossing the outer ring withholds the area", "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics metrics = core::measure(holedBy({square(9.0, 4.0, 2.0)}), core::PixelSize{});
+    CHECK_FALSE(metrics.area.has_value());
+    CHECK(metrics.selfIntersecting);
+}
+
+TEST_CASE("a hole outside the outer ring withholds the area", "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics metrics = core::measure(holedBy({square(20.0, 20.0, 2.0)}), core::PixelSize{});
+    CHECK_FALSE(metrics.area.has_value());
+    CHECK(metrics.selfIntersecting);
+}
+
+TEST_CASE("segments of different rings sharing an endpoint are not an intersection",
+          "[core][AnnotationMeasurement][Region]")
+{
+    const core::Ring outer = square(0.0, 0.0, 10.0);
+    // Exactly one shared vertex, (0, 0).
+    CHECK_FALSE(core::isSelfIntersecting(core::Outline{{outer, core::Ring{{0.0, 0.0}, {4.0, 2.0}, {2.0, 4.0}}}, true}));
+    // A proper crossing of the right edge.
+    CHECK(core::isSelfIntersecting(core::Outline{{outer, square(9.0, 4.0, 2.0)}, true}));
+    // The hole's left edge lies along the outer's left edge.
+    CHECK(core::isSelfIntersecting(core::Outline{{outer, square(0.0, 4.0, 2.0)}, true}));
+    // A hole that crosses itself is still caught within its own ring.
+    CHECK(core::isSelfIntersecting(
+        core::Outline{{outer, core::Ring{{2.0, 2.0}, {4.0, 4.0}, {4.0, 2.0}, {2.0, 4.0}}}, true}));
+}
+
+TEST_CASE("a region scales each ring on non-square pixels", "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics metrics = core::measure(holedBy({square(4.0, 4.0, 2.0)}), core::PixelSize{2.0, 1.0});
+    REQUIRE(metrics.area.has_value());
+    CHECK(*metrics.area == Catch::Approx(192.0));
+    CHECK(metrics.outlineLength == Catch::Approx(72.0));
+}
+
+TEST_CASE("measureKnown on a region reuses the answer", "[core][AnnotationMeasurement][Region]")
+{
+    const core::ShapeMetrics metrics =
+        core::measureKnown(holedBy({square(4.0, 4.0, 2.0)}), core::PixelSize{1.0, 1.0}, true);
+    CHECK_FALSE(metrics.area.has_value());
+    CHECK(metrics.selfIntersecting);
 }

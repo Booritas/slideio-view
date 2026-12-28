@@ -151,7 +151,7 @@ TEST_CASE("every type round-trips through export and import", "[core][GeoJsonImp
             CHECK(b.width == Catch::Approx(a.width).margin(1e-9));
             CHECK(b.height == Catch::Approx(a.height).margin(1e-9));
         } else {
-            CHECK(samePoints(outline(after.geometry()).points, outline(before.geometry()).points));
+            CHECK(samePoints(outline(after.geometry()).rings[0], outline(before.geometry()).rings[0]));
         }
         CHECK(after.properties().label == before.properties().label);
         CHECK(after.properties().classification == before.properties().classification);

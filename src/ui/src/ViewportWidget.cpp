@@ -4537,19 +4537,22 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
     // what kind of shape it is drawing.
     const auto screenPath = [&toScreen](const core::Outline& shape) {
         QPainterPath path;
+        // One sub-path per ring, which is what makes a region's hole a hole.
         // OddEvenFill must match core::hitTest's even-odd ray casting. If these
         // drift apart, a self-intersecting trace is painted solid in regions
         // that test as outside it, and clicking there selects nothing.
         path.setFillRule(Qt::OddEvenFill);
-        if (shape.points.empty()) {
-            return path;
-        }
-        path.moveTo(toScreen(shape.points.front()));
-        for (std::size_t i = 1; i < shape.points.size(); ++i) {
-            path.lineTo(toScreen(shape.points[i]));
-        }
-        if (shape.closed) {
-            path.closeSubpath();
+        for (const core::Ring& ring : shape.rings) {
+            if (ring.empty()) {
+                continue;
+            }
+            path.moveTo(toScreen(ring.front()));
+            for (std::size_t i = 1; i < ring.size(); ++i) {
+                path.lineTo(toScreen(ring[i]));
+            }
+            if (shape.closed) {
+                path.closeSubpath();
+            }
         }
         return path;
     };
@@ -4580,15 +4583,16 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
         // A head needs a shaft to point along, and a size to be drawn at. A
         // zero-length arrow from disk has neither and is left as its
         // (invisible) shaft rather than being given an arbitrary direction.
-        if (shape.points.size() < 2 || glyph.sizePixels <= 0.0) {
+        const core::Ring& shaft = shape.rings[0];
+        if (shaft.size() < 2 || glyph.sizePixels <= 0.0) {
             return;
         }
         if (glyph.kind == core::ScreenDecoration::Kind::EndCaps) {
             // A short stroke across each end, perpendicular to the line, so the
             // ends read as measured points. A zero-length ruler has no line to
             // be perpendicular to and gets none.
-            const QPointF start = toScreen(shape.points.front());
-            const QPointF end = toScreen(shape.points.back());
+            const QPointF start = toScreen(shaft.front());
+            const QPointF end = toScreen(shaft.back());
             const double length = std::hypot(end.x() - start.x(), end.y() - start.y());
             if (length <= 0.0) {
                 return;
@@ -4600,7 +4604,7 @@ void ViewportWidget::paintAnnotations(QPainter& painter)
             painter.drawLine(end - across, end + across);
             return;
         }
-        const QPointF tail = toScreen(shape.points.front());
+        const QPointF tail = toScreen(shaft.front());
         const double dx = anchor.x() - tail.x();
         const double dy = anchor.y() - tail.y();
         const double length = std::hypot(dx, dy);

@@ -55,6 +55,11 @@ QString angleName()
     return QCoreApplication::translate("AnnotationShapeName", "Angle");
 }
 
+QString regionName()
+{
+    return QCoreApplication::translate("AnnotationShapeName", "Region");
+}
+
 struct ShapeNameVisitor
 {
     QString operator()(const core::RectangleGeometry&) const
@@ -98,6 +103,11 @@ struct ShapeNameVisitor
     {
         return angleName();
     }
+
+    QString operator()(const core::RegionGeometry&) const
+    {
+        return regionName();
+    }
 };
 
 } // namespace
@@ -128,6 +138,8 @@ QString shapeTypeName(core::AnnotationType type)
         return rulerName();
     case core::AnnotationType::Angle:
         return angleName();
+    case core::AnnotationType::Region:
+        return regionName();
     }
     return QString();
 }

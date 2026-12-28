@@ -72,6 +72,11 @@ std::optional<AnnotationGeometry> replaceBox(const PolygonGeometry&, const RectF
     return std::nullopt;
 }
 
+std::optional<AnnotationGeometry> replaceBox(const RegionGeometry&, const RectF&)
+{
+    return std::nullopt;
+}
+
 // Neither is defined by a box, so neither is resizable by one. Reached through
 // std::visit rather than a get_if chain precisely so these two had to be
 // written -- a chain would have let both fall silently through to "not

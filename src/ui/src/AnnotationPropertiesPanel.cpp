@@ -355,7 +355,9 @@ void AnnotationPropertiesPanel::updateMeasurements(const core::Annotation& annot
             // Said in the row itself, not in a tooltip. These numbers may reach
             // a report, so the reason one is missing has to be as visible as the
             // number would have been.
-            m_impl->areaValue->setText(tr("unavailable (self-intersecting)"));
+            m_impl->areaValue->setText(annotation.type() == core::AnnotationType::Region
+                                           ? tr("unavailable (rings cross or are not nested)")
+                                           : tr("unavailable (self-intersecting)"));
         }
     } else {
         if (form != nullptr && m_impl->areaRow >= 0) {

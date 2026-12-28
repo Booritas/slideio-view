@@ -20,16 +20,20 @@ struct PixelSize
 
 struct ShapeMetrics
 {
-    /// Absent for an open path, and for a closed path that intersects itself.
+    /// Absent for an open path, for a closed path that intersects itself, and
+    /// for a region whose rings cross or are not nested. A region's area is its
+    /// outer ring's less its holes'.
     /// Never a number the application cannot stand behind.
     std::optional<double> area;
-    /// Perimeter for a closed shape, total length for an open one. `closed`
+    /// Perimeter for a closed shape, hole boundaries included, total length for an open one. `closed`
     /// says which word a caller should use.
     double outlineLength = 0.0;
     bool closed = false;
     /// Why `area` is missing, when it is. NOT a general statement that the
     /// shape is simple: an open path is never tested, because its area is
-    /// absent regardless and open traces carry the most vertices.
+    /// absent regardless and open traces carry the most vertices. Also set for
+    /// a region whose rings are not nested, where a hole would be subtracted
+    /// from an area it is not part of.
     bool selfIntersecting = false;
     /// For an angle only: the angle between its rays in degrees, [0, 180],
     /// measured after scaling by the pixel size. Absent for every other shape,
@@ -82,6 +86,10 @@ struct ShapeMetrics
 /// edges of every polygon touch, so counting that would make nothing simple.
 /// Collinear overlap IS: a trace doubling back along itself has no
 /// well-defined interior.
+///
+/// Between two DIFFERENT rings only a proper crossing or an overlap along a
+/// line counts. Rings that touch at a point are legal: a hole touching the
+/// outer ring is a valid region in QuPath's files too.
 ///
 /// When `outline.closed` is true the closing edge is included in the test.
 ///
