@@ -17,6 +17,7 @@ add_library(slideio-viewer-core STATIC
     src/AnnotationMerge.cpp
     src/VertexEditing.cpp
     src/AnnotationRegion.cpp
+    src/AnnotationWand.cpp
     src/BoxResize.cpp
     src/AnnotationDecoration.cpp
     src/AnnotationCategories.cpp
