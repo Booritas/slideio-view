@@ -3,6 +3,7 @@
 #include "slideio/viewer/app/AnnotationModel.h"
 #include "slideio/viewer/app/AutomationServer.h"
 #include "slideio/viewer/app/ResultsOverlayService.h"
+#include "slideio/viewer/core/AnnotationCategories.h"
 #include "slideio/viewer/core/AnnotationGeoJson.h"
 #include "slideio/viewer/core/AnnotationLayer.h"
 #include "slideio/viewer/ui/AutomationJson.h"
@@ -16,6 +17,7 @@
 #include <QBuffer>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -736,6 +738,125 @@ std::optional<jsonrpc::CommandError> selectAnnotation(app::AnnotationModel& mode
     return std::nullopt;
 }
 
+/// Why a command that works on the attached processing results cannot run now,
+/// if it cannot. The scene comes first: after a slide close the service may
+/// still hold the previous slide's results.
+std::optional<jsonrpc::CommandError> resultsRefusal(MainWindow& window)
+{
+    if (auto refusal = sceneRefusal(window)) {
+        return refusal;
+    }
+    if (!window.resultsService().attached()) {
+        return jsonrpc::CommandError{jsonrpc::kRefused,
+                                     QStringLiteral("No processing results are attached"),
+                                     {{QStringLiteral("detail"), QStringLiteral("notAttached")}}};
+    }
+    return std::nullopt;
+}
+
+QString liveStateName(app::ResultsOverlayService::LiveState state)
+{
+    using LiveState = app::ResultsOverlayService::LiveState;
+    switch (state) {
+    case LiveState::Off: return QStringLiteral("off");
+    case LiveState::Watching: return QStringLiteral("watching");
+    case LiveState::Unavailable: return QStringLiteral("unavailable");
+    }
+    return QStringLiteral("off");
+}
+
+/// The `results.describe` result. Only while results are attached. Everything
+/// comes from what the service holds; nothing here reads the store.
+QJsonObject resultsJson(MainWindow& window)
+{
+    const app::ResultsOverlayService& service = window.resultsService();
+    QJsonArray layers;
+    for (int i = 0; i < static_cast<int>(service.layers().size()); ++i) {
+        layers.append(resultsLayerJson(service.layers()[static_cast<std::size_t>(i)], i, service.layerView(i),
+                                       service.layerState(i).updating, service.classColours(i),
+                                       service.layerColour(i)));
+    }
+    // Null too while the details are on their way from the query thread, or
+    // dropped because the object's layer is being rewritten.
+    QJsonValue selection = QJsonValue::Null;
+    if (service.selectedId().has_value() && service.selectedDetails().has_value()) {
+        selection = resultDetailsJson(*service.selectedId(), *service.selectedDetails());
+    }
+    return {
+        {QStringLiteral("attached"), true},
+        {QStringLiteral("workspace"), QString::fromStdString(window.resultsWorkspacePath())},
+        {QStringLiteral("live"),
+         QJsonObject{{QStringLiteral("state"), liveStateName(service.liveState())},
+                     {QStringLiteral("reason"), QString::fromStdString(service.liveUnavailableReason())}}},
+        {QStringLiteral("layers"), layers},
+        {QStringLiteral("selection"), selection},
+    };
+}
+
+/// Attaches a workspace as File > Open Processing Results... does; the error
+/// carries the text its box would have shown.
+std::optional<jsonrpc::CommandError> openResults(MainWindow& window, const QString& workspace, bool attachAnyway)
+{
+    // Absolute, because the path is remembered with the slide and a relative
+    // one would name another folder when the viewer is next started elsewhere.
+    const QString dir = QDir::cleanPath(QFileInfo(workspace).absoluteFilePath());
+    const MainWindow::ResultsAttachResult result = window.attachResultsWorkspace(dir.toStdString(), attachAnyway);
+    using Outcome = MainWindow::ResultsAttachOutcome;
+    switch (result.outcome) {
+    case Outcome::Attached:
+        return std::nullopt;
+    case Outcome::RefusedScene:
+        return jsonrpc::CommandError{
+            jsonrpc::kRefused, result.message, {{QStringLiteral("detail"), QStringLiteral("scene")}}};
+    case Outcome::SlideMoved:
+        return jsonrpc::CommandError{jsonrpc::kRefused,
+                                     result.message,
+                                     {{QStringLiteral("detail"), QStringLiteral("slideMoved")},
+                                      {QStringLiteral("attachAnyway"), true}}};
+    case Outcome::NotFound:
+        return jsonrpc::CommandError{jsonrpc::kNotFound,
+                                     result.message,
+                                     {{QStringLiteral("detail"), QStringLiteral("workspace %1").arg(dir)}}};
+    case Outcome::Failed:
+        break;
+    }
+    return jsonrpc::CommandError{jsonrpc::kFailed, result.message, {}};
+}
+
+/// The index of the results layer that `value`, an index or a name, stands for.
+jsonrpc::Expected<int> findResultsLayer(const std::vector<core::ResultLayerInfo>& layers, const QJsonValue& value)
+{
+    if (value.isString()) {
+        const std::string name = value.toString().toStdString();
+        const auto found = std::find_if(layers.begin(), layers.end(),
+                                        [&name](const core::ResultLayerInfo& layer) { return layer.name == name; });
+        if (found == layers.end()) {
+            return itemNotFound(QStringLiteral("results layer %1").arg(value.toString()));
+        }
+        return static_cast<int>(found - layers.begin());
+    }
+    // Two defaults, as in readInteger().
+    const qint64 index = value.toInteger(0);
+    if (!value.isDouble() || index != value.toInteger(1)) {
+        return invalidParam(QStringLiteral("layer"), QStringLiteral("layer must be a results layer's index or name."));
+    }
+    if (index < 0 || index >= static_cast<qint64>(layers.size())) {
+        return itemNotFound(QStringLiteral("results layer %1").arg(index));
+    }
+    return static_cast<int>(index);
+}
+
+/// Whether any layer's legend lists the class. By the folded name, which is
+/// what a class colour is stored under.
+bool hasResultsClass(const std::vector<core::ResultLayerInfo>& layers, const std::string& className)
+{
+    const std::string key = core::caseFoldKey(className);
+    return std::any_of(layers.begin(), layers.end(), [&key](const core::ResultLayerInfo& layer) {
+        return std::any_of(layer.classes.begin(), layer.classes.end(),
+                           [&key](const core::ResultClassInfo& info) { return core::caseFoldKey(info.name) == key; });
+    });
+}
+
 QJsonObject slideResultSchema()
 {
     return objectSchema({{QStringLiteral("path"), typeSchema({"string"})},
@@ -773,6 +894,45 @@ QJsonObject viewResultSchema()
 QJsonObject layersResultSchema()
 {
     return objectSchema({{QStringLiteral("layers"), typeSchema({"array"})}});
+}
+
+QJsonObject resultsResultSchema()
+{
+    return objectSchema({{QStringLiteral("attached"), typeSchema({"boolean"})},
+                         {QStringLiteral("workspace"), typeSchema({"string"})},
+                         {QStringLiteral("live"), typeSchema({"object"})},
+                         {QStringLiteral("layers"), typeSchema({"array"})},
+                         {QStringLiteral("selection"), typeSchema({"object", "null"})}});
+}
+
+/// `results.set_layer`'s params.
+QJsonObject resultsLayerPatchSchema()
+{
+    QJsonObject layer = typeSchema({"integer", "string"});
+    layer.insert(QStringLiteral("description"),
+                 QStringLiteral("The layer's index or name, as listed by results.describe."));
+    QJsonObject hiddenClasses =
+        paramSchema("array", QStringLiteral("Names of the classes not drawn, replacing the current ones; an empty name "
+                                            "stands for objects without a class. Unchanged when omitted."));
+    hiddenClasses.insert(QStringLiteral("items"), typeSchema({"string"}));
+    QJsonObject colour = typeSchema({"string", "null"});
+    colour.insert(QStringLiteral("description"),
+                  QStringLiteral("The layer's own colour as #rrggbb, or null for the default one. Unchanged when "
+                                 "omitted."));
+    return paramsSchema(
+        {{QStringLiteral("layer"), layer},
+         {QStringLiteral("visible"),
+          paramSchema("boolean", QStringLiteral("Whether the layer is drawn. Unchanged when omitted."))},
+         {QStringLiteral("fill"),
+          paramSchema("boolean", QStringLiteral("Whether outlines are filled. Unchanged when omitted."))},
+         {QStringLiteral("fillOpacity"),
+          paramSchema("number", QStringLiteral("Opacity of the fill, clamped to 0 to 1. Unchanged when omitted."))},
+         {QStringLiteral("colourByClass"),
+          paramSchema("boolean", QStringLiteral("Whether objects take their class's colour rather than the layer's. "
+                                                "Unchanged when omitted."))},
+         {QStringLiteral("hiddenClasses"), hiddenClasses},
+         {QStringLiteral("colour"), colour}},
+        {QStringLiteral("layer")});
 }
 
 /// `channels.set`'s array of changes, one object per channel.
@@ -1297,6 +1457,154 @@ static void registerAnnotationCommands(app::AutomationServer& server, MainWindow
         });
 }
 
+static void registerResultsCommands(app::AutomationServer& server, MainWindow& window)
+{
+    server.registerCommand(
+        {QStringLiteral("results.open"),
+         QStringLiteral("Attaches a slideio-processor workspace folder to the open slide, draws its results over the "
+                        "image and remembers it for the slide; refused when the workspace was made from another scene, "
+                        "or from a slide at another path unless attachAnyway is true; returns results.describe."),
+         paramsSchema(
+             {{QStringLiteral("workspace"),
+               paramSchema("string", QStringLiteral("Absolute path of the workspace folder, the one that holds "
+                                                    "workspace.store."))},
+              {QStringLiteral("attachAnyway"),
+               paramSchema("boolean", QStringLiteral("Whether to attach although the workspace names a slide at "
+                                                     "another path. Only when it is known to be the same slide."),
+                           false)}},
+             {QStringLiteral("workspace")}),
+         resultsResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto workspace = requireText(params, QStringLiteral("workspace"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&workspace)) {
+                respond.error(*error);
+                return;
+            }
+            const auto attachAnyway = readFlag(params, QStringLiteral("attachAnyway"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&attachAnyway)) {
+                respond.error(*error);
+                return;
+            }
+            if (const auto failure =
+                    openResults(window, std::get<QString>(workspace), std::get<bool>(attachAnyway))) {
+                respond.error(*failure);
+                return;
+            }
+            respond.result(resultsJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("results.close"),
+         QStringLiteral("Detaches the processing results and forgets them for this slide, so that they do not come "
+                        "back when it is next opened; the workspace itself is not touched."),
+         noParamsSchema(), objectSchema({})},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = sceneRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            window.closeResults();
+            respond.result(QJsonObject());
+        });
+
+    server.registerCommand(
+        {QStringLiteral("results.reload"),
+         QStringLiteral("Reads the attached workspace again, keeping the layer settings; results that cannot be read "
+                        "are detached; returns results.describe."),
+         noParamsSchema(), resultsResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = resultsRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            if (const std::optional<QString> problem = window.reloadResults()) {
+                respond.error(jsonrpc::kFailed, *problem);
+                return;
+            }
+            respond.result(resultsJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("results.describe"),
+         QStringLiteral("Describes the attached processing results: the workspace, whether it is watched for changes, "
+                        "every layer with its object count, classes and display settings, and the selected object. "
+                        "Counts are for the whole layer and for finished stages."),
+         noParamsSchema(), resultsResultSchema()},
+        [&window](const QJsonObject&, app::Responder respond) {
+            if (const auto refusal = resultsRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            respond.result(resultsJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("results.set_layer"),
+         QStringLiteral("Changes how one results layer is drawn, as the Results tab does; the settings are remembered "
+                        "for the slide; returns results.describe."),
+         resultsLayerPatchSchema(), resultsResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = resultsRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const app::ResultsOverlayService& service = window.resultsService();
+            const auto layer = findResultsLayer(service.layers(), params.value(QStringLiteral("layer")));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&layer)) {
+                respond.error(*error);
+                return;
+            }
+            const int index = std::get<int>(layer);
+            const auto patched = applyResultsLayerPatch(service.layerView(index), params);
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&patched)) {
+                respond.error(*error);
+                return;
+            }
+            window.setResultsLayerView(index, std::get<core::ResultsLayerView>(patched));
+            respond.result(resultsJson(window));
+        });
+
+    server.registerCommand(
+        {QStringLiteral("results.set_class_color"),
+         QStringLiteral("Changes the colour a results class is drawn in, on every slide that has the class, and "
+                        "remembers it; returns results.describe."),
+         paramsSchema(
+             {{QStringLiteral("class"),
+               paramSchema("string", QStringLiteral("The class's name, as listed by results.describe, in any case."))},
+              {QStringLiteral("color"), paramSchema("string", QStringLiteral("The new colour as #rrggbb."))}},
+             {QStringLiteral("class"), QStringLiteral("color")}),
+         resultsResultSchema()},
+        [&window](const QJsonObject& params, app::Responder respond) {
+            if (const auto refusal = resultsRefusal(window)) {
+                respond.error(*refusal);
+                return;
+            }
+            const auto name = requireText(params, QStringLiteral("class"));
+            if (const auto* error = std::get_if<jsonrpc::CommandError>(&name)) {
+                respond.error(*error);
+                return;
+            }
+            core::Color color;
+            if (!parseHexColor(params.value(QStringLiteral("color")).toString(), color)) {
+                respond.error(invalidParam(QStringLiteral("color"), QStringLiteral("color must be \"#rrggbb\".")));
+                return;
+            }
+            const QString& className = std::get<QString>(name);
+            // The colour is a preference shared by every slide, so a mistyped
+            // name would be stored for good without anything showing it.
+            if (!hasResultsClass(window.resultsService().layers(), className.toStdString())) {
+                respond.error(itemNotFound(QStringLiteral("results class %1").arg(className)));
+                return;
+            }
+            window.setResultsClassColour(className.toStdString(), color);
+            respond.result(resultsJson(window));
+        });
+}
+
 void registerViewerCommands(app::AutomationServer& server, MainWindow& window)
 {
     registerViewer(server, window);
@@ -1305,6 +1613,7 @@ void registerViewerCommands(app::AutomationServer& server, MainWindow& window)
     registerChannelCommands(server, window);
     registerLayerCommands(server, window);
     registerAnnotationCommands(server, window);
+    registerResultsCommands(server, window);
 }
 
 } // namespace slideio::viewer::ui
