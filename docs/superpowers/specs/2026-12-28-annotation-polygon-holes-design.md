@@ -318,9 +318,13 @@ still a split, not a touch.
 
 **Stability (added during Task 2).** A result whose hole touches the outer
 ring or another hole -- any hole vertex exactly on another ring's boundary
--- is accepted only when it is stable: its rings are nested and do not
-cross, and feeding it through Clipper once more with no stamp reads back
-the same ring set. Otherwise the stamp is refused as a split. The Task 2
+-- is accepted only when its rings are nested and do not cross, and the graph
+whose nodes are the rings and whose edges are the touch points between them
+has no cycle (two touches between one pair of rings is a cycle). Otherwise
+the stamp is refused as a split. A first version re-read the result through
+Clipper and accepted it when it came back unchanged; that still accepted
+some point-joined shapes on which one harmless stamp in six was refused,
+and the cycle rule, which the Task 2 implementer proposed, is exact. The Task 2
 review found that a hole touching the outer at two vertices (a 4 x 4 square
 less the cells (2,1), (3,0), (1,0)) was accepted and then refused every
 later stamp, because Clipper returns the fed-back shape as one outer path
