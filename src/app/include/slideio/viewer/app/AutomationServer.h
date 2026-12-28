@@ -102,6 +102,7 @@ private:
     {
         QLocalSocket* socket;
         QByteArray buffer;
+        bool drainPending = false;
     };
     struct Command
     {
@@ -110,7 +111,13 @@ private:
     };
 
     void acceptConnections();
-    void readFrom(QLocalSocket* socket);
+    /// Buffers what has arrived and schedules a drain. Handlers never run inside
+    /// a socket signal: readyRead is not emitted recursively, so a handler with
+    /// a nested event loop would leave its own connection unread.
+    void receive(QLocalSocket* socket);
+    void scheduleDrain(Connection& connection);
+    /// Handles one buffered line and schedules the next drain before doing so.
+    void drain(QLocalSocket* socket);
     void handleLine(QLocalSocket* socket, const QByteArray& line);
     void dispatch(const jsonrpc::Request& request, Responder respond);
     /// Null once the connection is gone.

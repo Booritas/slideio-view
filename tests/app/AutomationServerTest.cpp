@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "slideio/viewer/app/AutomationServer.h"
 #include "slideio/viewer/app/JsonRpc.h"
 #include "support/CoreApplicationFixture.h"
 
 #include <QByteArray>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,7 +14,9 @@
 #include <QLocalSocket>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
+#include <functional>
 #include <optional>
 #include <stdexcept>
 
@@ -73,6 +77,22 @@ QByteArray request(int id, const char* method)
 QJsonObject call(QLocalSocket& client, const char* method)
 {
     return toObject(roundTrip(client, request(1, method)));
+}
+
+/// What a modal dialog opened by a handler does: a nested event loop, here run
+/// until done() holds. False when it still does not after kTimeoutMs.
+bool runNestedLoop(const std::function<bool()>& done)
+{
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (done()) {
+            loop.exit(1);
+        }
+    });
+    poll.start(5);
+    QTimer::singleShot(kTimeoutMs, &loop, [&] { loop.exit(0); });
+    return loop.exec() == 1;
 }
 
 void answerOk(const QJsonObject&, Responder respond)
@@ -252,13 +272,16 @@ TEST_CASE("a line over the limit closes the connection", "[AutomationServer]")
     REQUIRE(connectClient(client, server));
     REQUIRE(waitUntil([&] { return server.clientCount() == 1; }, kTimeoutMs));
 
+    // Refused with its newline too, not only while the line is still growing.
+    const char* tail = GENERATE("a", "a\n");
     const QByteArray chunk(1024 * 1024, 'a');
     for (qint64 written = 0; written < AutomationServer::kMaxLineBytes; written += chunk.size()) {
         client.write(chunk);
     }
-    client.write("a");
+    client.write(tail);
     CHECK(waitUntil([&] { return server.clientCount() == 0; }, kTimeoutMs));
     CHECK(waitUntil([&] { return client.state() == QLocalSocket::UnconnectedState; }, kTimeoutMs));
+    CHECK(client.readAll().isEmpty());
     CHECK(server.isListening());
 }
 
@@ -305,6 +328,9 @@ TEST_CASE("the catalog lists commands sorted with their schemas", "[AutomationSe
     const QJsonObject error = call(client, "a.y")["error"].toObject();
     CHECK(error["code"].toInt() == jsonrpc::kFailed);
     CHECK(error["message"].toString() == "boom");
+
+    server.registerCommand({"odd", "", {}, {}}, [](const QJsonObject&, Responder) { throw 42; });
+    CHECK(call(client, "odd")["error"].toObject()["code"].toInt() == jsonrpc::kFailed);
 }
 
 TEST_CASE("disconnectClients drops every client and keeps listening", "[AutomationServer]")
@@ -358,4 +384,75 @@ TEST_CASE("a handler may drop the connection it is answering", "[AutomationServe
     CHECK(toObject(reply)["id"].toInt() == 1);
     CHECK(waitUntil([&] { return client.state() == QLocalSocket::UnconnectedState; }, kTimeoutMs));
     CHECK(calls == 1);
+}
+
+TEST_CASE("a request is answered while an earlier handler runs a nested event loop", "[AutomationServer]")
+{
+    coreApplication();
+    // The second request either follows the first in one write, or is sent once
+    // the first one's handler is already inside its loop.
+    const bool pipelined = GENERATE(true, false);
+    AutomationServer server;
+    QLocalSocket client;
+    QByteArray received;
+    bool answeredInside = false;
+    server.registerCommand({"modal", "", {}, {}}, [&](const QJsonObject& params, Responder respond) {
+        if (!pipelined) {
+            client.write(request(2, "state"));
+        }
+        answeredInside = runNestedLoop([&] {
+            received += client.readAll();
+            return received.endsWith('\n');
+        });
+        answerOk(params, respond);
+    });
+    server.registerCommand({"state", "", {}, {}}, answerOk);
+    REQUIRE(server.listen(uniqueName()));
+    REQUIRE(connectClient(client, server));
+
+    client.write(pipelined ? request(1, "modal") + request(2, "state") : request(1, "modal"));
+    const QByteArray last = readLines(client);
+    CHECK(answeredInside);
+    CHECK(toObject(received)["id"].toInt() == 2);
+    CHECK(toObject(last)["id"].toInt() == 1);
+}
+
+TEST_CASE("a client may disconnect while its handler runs a nested event loop", "[AutomationServer]")
+{
+    coreApplication();
+    AutomationServer server;
+    QLocalSocket client;
+    bool finished = false;
+    bool socketDeleted = false;
+    server.registerCommand({"modal", "", {}, {}}, [&](const QJsonObject& params, Responder respond) {
+        client.disconnectFromServer();
+        socketDeleted = runNestedLoop([&] { return server.findChildren<QLocalSocket*>().isEmpty(); });
+        answerOk(params, respond);
+        finished = true;
+    });
+    REQUIRE(server.listen(uniqueName()));
+    REQUIRE(connectClient(client, server));
+    client.write(request(1, "modal"));
+    REQUIRE(waitUntil([&] { return finished; }, 2 * kTimeoutMs));
+    CHECK(socketDeleted);
+    CHECK(server.clientCount() == 0);
+}
+
+TEST_CASE("every request of a client that writes and closes is run", "[AutomationServer]")
+{
+    coreApplication();
+    AutomationServer server;
+    int calls = 0;
+    server.registerCommand({"a", "", {}, {}}, [&](const QJsonObject& params, Responder respond) {
+        ++calls;
+        answerOk(params, respond);
+    });
+    REQUIRE(server.listen(uniqueName()));
+    QLocalSocket client;
+    REQUIRE(connectClient(client, server));
+    REQUIRE(waitUntil([&] { return server.clientCount() == 1; }, kTimeoutMs));
+    client.write(request(1, "a") + request(2, "a") + request(3, "a"));
+    client.disconnectFromServer(); // closes once the bytes are written
+    REQUIRE(waitUntil([&] { return server.clientCount() == 0; }, kTimeoutMs));
+    CHECK(calls == 3);
 }

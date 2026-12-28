@@ -177,40 +177,71 @@ void AutomationServer::disconnectClients()
 void AutomationServer::acceptConnections()
 {
     while (QLocalSocket* socket = m_server->nextPendingConnection()) {
-        m_connections.push_back(Connection{socket, {}});
-        connect(socket, &QLocalSocket::readyRead, this, [this, socket] { readFrom(socket); });
-        connect(socket, &QLocalSocket::disconnected, this, [this, socket] { dropConnection(socket); });
+        m_connections.push_back(Connection{socket, {}, false});
+        connect(socket, &QLocalSocket::readyRead, this, [this, socket] { receive(socket); });
+        // The drain drops the connection once the requests it left are handled.
+        connect(socket, &QLocalSocket::disconnected, this, [this, socket] { receive(socket); });
         emit clientCountChanged(clientCount());
     }
 }
 
-void AutomationServer::readFrom(QLocalSocket* socket)
+void AutomationServer::receive(QLocalSocket* socket)
 {
-    if (Connection* connection = findConnection(socket)) {
+    Connection* connection = findConnection(socket);
+    if (!connection) {
+        return;
+    }
+    if (socket->bytesAvailable() > 0) {
         connection->buffer += socket->readAll();
     }
-    // Looked up again for every line: a handler may close connections or run a
-    // nested event loop that accepts or reads others.
-    while (Connection* connection = findConnection(socket)) {
-        const qsizetype end = connection->buffer.indexOf('\n');
-        const qsizetype length = end < 0 ? connection->buffer.size() : end;
-        if (length > kMaxLineBytes) {
-            qWarning("Automation: a client sent a line over %lld bytes; closing its connection",
-                     static_cast<long long>(kMaxLineBytes));
+    scheduleDrain(*connection);
+}
+
+void AutomationServer::scheduleDrain(Connection& connection)
+{
+    if (connection.drainPending) {
+        return;
+    }
+    connection.drainPending = true;
+    // Posted to the server, not to the socket, which may be deleted while a
+    // handler this drain called is still running.
+    QMetaObject::invokeMethod(
+        this, [this, socket = connection.socket] { drain(socket); }, Qt::QueuedConnection);
+}
+
+void AutomationServer::drain(QLocalSocket* socket)
+{
+    Connection* connection = findConnection(socket);
+    if (!connection) {
+        return;
+    }
+    connection->drainPending = false;
+
+    const qsizetype end = connection->buffer.indexOf('\n');
+    const qsizetype length = end < 0 ? connection->buffer.size() : end;
+    if (length > kMaxLineBytes) {
+        qWarning("Automation: a client sent a line over %lld bytes; closing its connection",
+                 static_cast<long long>(kMaxLineBytes));
+        dropConnection(socket);
+        return;
+    }
+    if (end < 0) {
+        if (socket->state() == QLocalSocket::UnconnectedState) {
             dropConnection(socket);
-            return;
         }
-        if (end < 0) {
-            return;
-        }
-        QByteArray line = connection->buffer.first(end);
-        connection->buffer.remove(0, end + 1);
-        if (line.endsWith('\r')) {
-            line.chop(1);
-        }
-        if (!line.isEmpty()) {
-            handleLine(socket, line);
-        }
+        return;
+    }
+    QByteArray line = connection->buffer.first(end);
+    connection->buffer.remove(0, end + 1);
+    if (line.endsWith('\r')) {
+        line.chop(1);
+    }
+    // Before the handler runs, so that the lines after this one are served from
+    // a nested event loop it may start. Nothing may touch the connection or the
+    // socket after handleLine(): either can be gone by then.
+    scheduleDrain(*connection);
+    if (!line.isEmpty()) {
+        handleLine(socket, line);
     }
 }
 
@@ -255,6 +286,8 @@ void AutomationServer::dispatch(const jsonrpc::Request& request, Responder respo
         handler(request.params, respond);
     } catch (const std::exception& failure) {
         respond.error(jsonrpc::kFailed, QString::fromUtf8(failure.what()));
+    } catch (...) {
+        respond.error(jsonrpc::kFailed, QStringLiteral("The command failed with an unknown error"));
     }
 }
 
