@@ -765,7 +765,8 @@ TEST_CASE("sameRingSet is exact and order-sensitive", "[core][AnnotationGeometry
     CHECK_FALSE(sameRingSet(base, RingSet{base.outer, {base.holes[0]}}));
 }
 
-TEST_CASE("ringsNested decides by the first vertex off the boundary", "[core][AnnotationGeometry][Region]")
+TEST_CASE("ringsNested wants every hole inside the outer ring and outside the other holes",
+          "[core][AnnotationGeometry][Region]")
 {
     const Ring outer = square(0.0, 0.0, 10.0);
     CHECK(ringsNested(outer, {}));
@@ -777,10 +778,45 @@ TEST_CASE("ringsNested decides by the first vertex off the boundary", "[core][An
     CHECK_FALSE(ringsNested(outer, {square(2.0, 2.0, 6.0), square(4.0, 4.0, 2.0)}));
     CHECK_FALSE(ringsNested(outer, {square(4.0, 4.0, 2.0), square(2.0, 2.0, 6.0)}));
 
-    // The first vertex is on the outer's left edge and says nothing.
+    // Runs along the outer's left edge without leaving it.
     CHECK(ringsNested(outer, {Ring{PointF{0.0, 5.0}, PointF{2.0, 5.0}, PointF{2.0, 7.0}, PointF{0.0, 7.0}}}));
     // Every vertex on the boundary: degenerate.
     CHECK_FALSE(ringsNested(outer, {Ring{PointF{0.0, 5.0}, PointF{5.0, 0.0}, PointF{10.0, 5.0}, PointF{5.0, 10.0}}}));
+    // Touches the left edge at (0, 5) only.
+    CHECK(ringsNested(outer, {Ring{PointF{0.0, 5.0}, PointF{2.0, 3.0}, PointF{4.0, 5.0}, PointF{2.0, 7.0}}}));
+}
+
+TEST_CASE("a hole leaving the outer ring through its own vertices is not nested, wherever it starts",
+          "[core][AnnotationGeometry][Region]")
+{
+    // (10, 4) and (10, 6) lie on the outer's right edge; (12, 5) is outside.
+    const Ring outer = square(0.0, 0.0, 10.0);
+    CHECK_FALSE(ringsNested(outer, {Ring{PointF{8.0, 5.0}, PointF{10.0, 4.0}, PointF{12.0, 5.0}, PointF{10.0, 6.0}}}));
+    CHECK_FALSE(ringsNested(outer, {Ring{PointF{12.0, 5.0}, PointF{10.0, 6.0}, PointF{8.0, 5.0}, PointF{10.0, 4.0}}}));
+}
+
+TEST_CASE("a hole edge cutting across a concave notch is not nested", "[core][AnnotationGeometry][Region]")
+{
+    // An L whose notch is x > 5, y > 5. (8, 5) and (5, 8) are on the notch's
+    // two edges and (2, 2) is inside, so no vertex is outside -- but the edge
+    // (8, 5)-(5, 8) runs through the notch, its midpoint at (6.5, 6.5).
+    const Ring ell{PointF{0.0, 0.0}, PointF{10.0, 0.0}, PointF{10.0, 5.0},
+                   PointF{5.0, 5.0}, PointF{5.0, 10.0}, PointF{0.0, 10.0}};
+    CHECK_FALSE(ringsNested(ell, {Ring{PointF{8.0, 5.0}, PointF{5.0, 8.0}, PointF{2.0, 2.0}}}));
+    // The same two boundary vertices joined through the inside are fine.
+    CHECK(ringsNested(ell, {Ring{PointF{8.0, 5.0}, PointF{4.0, 4.0}, PointF{5.0, 8.0}, PointF{2.0, 2.0}}}));
+}
+
+TEST_CASE("a hole inscribed in another is not nested, holes that touch are", "[core][AnnotationGeometry][Region]")
+{
+    const Ring outer = square(0.0, 0.0, 10.0);
+    // Every vertex of the diamond is on the square's boundary, so no vertex of
+    // either is strictly inside the other; the diamond's edges are.
+    const Ring diamond{PointF{2.0, 5.0}, PointF{5.0, 2.0}, PointF{8.0, 5.0}, PointF{5.0, 8.0}};
+    CHECK_FALSE(ringsNested(outer, {square(2.0, 2.0, 6.0), diamond}));
+    CHECK_FALSE(ringsNested(outer, {diamond, square(2.0, 2.0, 6.0)}));
+
+    CHECK(ringsNested(outer, {square(2.0, 2.0, 2.0), square(4.0, 4.0, 2.0)}));
 }
 
 TEST_CASE("outline drops consecutive duplicates in every ring", "[core][AnnotationGeometry][Region]")
