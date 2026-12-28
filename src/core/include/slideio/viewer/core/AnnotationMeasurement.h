@@ -99,6 +99,12 @@ struct ShapeMetrics
 /// ask this question about one.
 [[nodiscard]] bool isSelfIntersecting(const Outline& outline);
 
+/// True when an edge of one closed ring crosses or runs along an edge of
+/// another. Touching at a point is neither. The part of isSelfIntersecting()
+/// that is about two rings, for a caller to whom one ring crossing itself is
+/// acceptable. O(n * m) in the vertex counts.
+[[nodiscard]] bool ringsCross(const Ring& first, const Ring& second);
+
 /// Which unit system a formatter's input is in. The enum exists so a caller
 /// cannot pass pixels where metres are expected and get a plausible wrong
 /// answer.

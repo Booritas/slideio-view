@@ -88,7 +88,6 @@ TEST_CASE("every skip reason has its line", "[ui][ImportSummary]")
     Fixture f;
     f.input.alreadyPresent = 3;
     f.result.skippedObjectTypes["detection"] = 112;
-    f.result.withHoles = 1;
     f.result.unsupportedGeometry = 5;
     f.result.invalidGeometry = 2;
     f.result.nestedObjects = 4;
@@ -98,7 +97,6 @@ TEST_CASE("every skip reason has its line", "[ui][ImportSummary]")
     CHECK_FALSE(contains(text, "same id"));
     CHECK(contains(text, "112"));
     CHECK(contains(text, "detection"));
-    CHECK(contains(text, "1 polygon with holes"));
     CHECK(contains(text, "5 with an unsupported geometry"));
     CHECK(contains(text, "2 with invalid coordinates"));
     CHECK(contains(text, "4 nested objects"));
