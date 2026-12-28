@@ -474,6 +474,11 @@ Each object needs `index` and may have these; what it leaves out stays as it is:
 Either all changes are applied or, on an error, none. An unknown index is
 `NotFound`.
 
+A channel of `slide.describe` can be sent back as it is. Its `name`, `dataType`
+and `displayRange.auto` are accepted and ignored. The range given is applied, so
+the channel then reports `auto: false`; leave `displayRange` out or send `"auto"`
+to keep the detected range.
+
 ```
 > {"jsonrpc":"2.0","id":25,"method":"channels.set","params":{"channels":[{"index":0,"visible":false}]}}
 < {"id":25,"jsonrpc":"2.0","result":{"channels":[{"color":"#ff0000","dataType":"uint8","displayRange":{"auto":true,"max":255,"min":0},"index":0,"intensity":1,"name":"","visible":false},{"color":"#00ff00","dataType":"uint8","displayRange":{"auto":true,"max":255,"min":0},"index":1,"intensity":1,"name":"","visible":true},{"color":"#0000ff","dataType":"uint8","displayRange":{"auto":true,"max":255,"min":0},"index":2,"intensity":1,"name":"","visible":true}]}}
@@ -518,6 +523,9 @@ Changes one layer and returns `layers.list`.
   apply until the slide is closed and nothing is saved. The Layers panel itself
   allows only the visibility to change there.
 - Hiding the selected annotation's layer clears the selection.
+- A layer of `layers.list` can be sent back as it is. Its `name`, `active` and
+  `annotationCount` are accepted and ignored: this command neither renames a layer
+  nor makes it the active one.
 
 ```
 > {"jsonrpc":"2.0","id":29,"method":"layers.set","params":{"id":"teaching","visible":false}}
@@ -696,6 +704,10 @@ Changes how one layer is drawn, as the Results tab does, and returns
 | `colourByClass` | boolean | unchanged | whether objects take their class's colour |
 | `hiddenClasses` | array of strings | unchanged | classes not drawn, in any case; replaces the current list; `""` stands for objects without a class |
 | `colour` | string or null | unchanged | the layer's own colour as `#rrggbb`, or null for the default |
+
+The keys of a layer's `view` in `results.describe` can be sent back as they are,
+beside `layer`. That makes the reported `colour` the layer's own one. The other
+keys of the layer, such as `objectCount`, are refused.
 
 An unknown `layer` is `NotFound`. So is a name in `hiddenClasses` that the layer
 does not have, with `data.detail` `"hiddenClasses"`; names that are in the current
