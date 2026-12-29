@@ -11,9 +11,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QSize>
 #include <QString>
 
+#include <cmath>
 #include <limits>
 #include <string>
 #include <utility>
@@ -168,7 +170,6 @@ TEST_CASE("parseNavigate refuses a rect it cannot show", "[AutomationJson]")
     for (const char* bad : {R"({"rect":{"x":0,"y":0,"width":0,"height":5}})",
                             R"({"rect":{"x":0,"y":0,"width":-1,"height":5}})",
                             R"({"rect":{"x":"NaN","y":0,"width":1,"height":1}})",
-                            R"({"rect":{"x":0,"y":0,"width":1e400,"height":1}})",
                             R"({"rect":{"x":0,"y":0,"width":1,"height":1},"scale":2})",
                             R"({"scale":0})", R"({"z":3})"}) {
         INFO(bad);
@@ -187,6 +188,43 @@ TEST_CASE("parseNavigate refuses a rect it cannot show", "[AutomationJson]")
     CHECK_FALSE(ok.rect.has_value());
     CHECK(ok.expectedRevision == 9);
     CHECK(ok.margin == 0.05);
+}
+
+TEST_CASE("parseNavigate refuses an infinite extent and names it", "[AutomationJson]")
+{
+    // A 1e400 literal never reaches parseNavigate: Qt's JSON parser refuses the
+    // whole document, so a test written with one only showed that an empty
+    // request is refused. These objects are built in code, so the finite-number
+    // guards are what must refuse them.
+    REQUIRE(QJsonDocument::fromJson(R"({"rect":{"x":0,"y":0,"width":1e400,"height":1}})").isNull());
+
+    const double inf = std::numeric_limits<double>::infinity();
+    // The value reaches the guard as an infinite double, not as a null.
+    REQUIRE(QJsonValue(inf).isDouble());
+    REQUIRE(std::isinf(QJsonValue(inf).toDouble()));
+    const auto withRect = [](double x, double y, double width, double height) {
+        return QJsonObject{{QStringLiteral("rect"), QJsonObject{{QStringLiteral("x"), x},
+                                                                {QStringLiteral("y"), y},
+                                                                {QStringLiteral("width"), width},
+                                                                {QStringLiteral("height"), height}}}};
+    };
+    const std::vector<std::pair<QJsonObject, QString>> cases = {
+        {withRect(0, 0, inf, 1), "width"},
+        {withRect(0, 0, 1, inf), "height"},
+        {withRect(-inf, 0, 1, 1), "x"},
+        // Two finite numbers whose far edge overflows: the edge check, not finiteNumber.
+        {withRect(1e308, 0, 1e308, 1), "width"},
+        {withRect(0, 1e308, 1, 1e308), "height"},
+        {QJsonObject{{QStringLiteral("scale"), inf}}, "scale"},
+        {QJsonObject{{QStringLiteral("center"), QJsonObject{{QStringLiteral("x"), inf}, {QStringLiteral("y"), 0.0}}}},
+         "center"},
+    };
+    for (const auto& [params, field] : cases) {
+        INFO(QJsonDocument(params).toJson(QJsonDocument::Compact).toStdString());
+        const auto error = errorOf(parseNavigate(params, 3, 1));
+        CHECK(error.code == jsonrpc::kInvalidParams);
+        CHECK(detailOf(error) == field);
+    }
 }
 
 TEST_CASE("parseNavigate names the field it refuses", "[AutomationJson]")

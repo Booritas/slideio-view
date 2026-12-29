@@ -167,11 +167,30 @@ TEST_CASE("a request split across writes is answered once it is complete", "[Aut
     QLocalSocket client;
     REQUIRE(connectClient(client, server));
 
+    // The server's end of the connection: its QLocalServer, and so the server,
+    // parents it. Watched with a slot connected after the server's own, so when
+    // ours runs the server has already read what arrived.
+    REQUIRE(waitUntil([&] { return server.clientCount() == 1; }, kTimeoutMs));
+    const QList<QLocalSocket*> serverSockets = server.findChildren<QLocalSocket*>();
+    REQUIRE(serverSockets.size() == 1);
+    QLocalSocket* serverSide = serverSockets.first();
+    int reads = 0;
+    QObject::connect(serverSide, &QLocalSocket::readyRead, &server, [&] { ++reads; });
+
+    // Half a line, and wait until the server has READ it, not merely until the
+    // client has sent it: only then is the second half certain to arrive in a
+    // read of its own.
     const QByteArray line = request(1, "a");
     client.write(line.left(10));
-    REQUIRE(waitUntil([&] { return client.bytesToWrite() == 0 && server.clientCount() == 1; }, kTimeoutMs));
+    client.flush();
+    REQUIRE(waitUntil([&] { return reads >= 1 && serverSide->bytesAvailable() == 0; }, kTimeoutMs));
+    waitUntil([] { return false; }, 50); // let the drain the read posted run
     CHECK(calls == 0);
+    const int readsBeforeRest = reads;
+
     CHECK(toObject(roundTrip(client, line.mid(10)))["result"].toInt() == 1);
+    CHECK(reads > readsBeforeRest); // the rest came in a later read
+    CHECK(calls == 1);
 }
 
 TEST_CASE("unknown method, parse failure, busy and exempt", "[AutomationServer]")

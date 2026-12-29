@@ -806,12 +806,12 @@ Findings raised after 2026-10-20 and deferred, in full rather than as stems.
 
 Raised by the task and whole-branch reviews of the automation endpoint, left as they are with the reason; the fixed ones landed in the branch's fix wave and are not listed.
 
-265. Automation (T3): the split-request test in `AutomationServerTest.cpp` may not exercise a split read; the 4 MiB and over-limit tests do **[DEFERRED 2026-12-29 - test gap]**
+265. Automation (T3): the split-request test in `AutomationServerTest.cpp` may not exercise a split read; the 4 MiB and over-limit tests do **[FIXED 2026-12-29 - the test now waits until the server has read the first half (its own readyRead slot runs after the server's, and the socket is drained) and checks the rest arrives in a later read]**
 266. Automation (T3): a client that never reads its reply keeps its socket closing until the server is destroyed **[ACCEPTED 2026-12-29 - same-user endpoint, freed at exit]**
 267. Automation (T3): per-connection drains are keyed on the raw socket address; a reused address costs one extra harmless drain **[ACCEPTED 2026-12-29 - harmless]**
-268. Automation (T5): the `1e400` navigate test covers the names-nothing rule, not an infinite extent; `finiteNumber` guards the value **[DEFERRED 2026-12-29 - test gap]**
+268. Automation (T5): the `1e400` navigate test covers the names-nothing rule, not an infinite extent; `finiteNumber` guards the value **[FIXED 2026-12-29 - `1e400` never parses, so the case is replaced by objects built in code: infinite width, height, x, scale and center, and finite x + width that overflows, each refused naming its field]**
 269. Automation (T6): a snapshot with `overlays:false` on a never-initialised GL context cycles until its deadline **[ACCEPTED 2026-12-29 - bounded by waitMs]**
-270. Automation (T8): the log's own client-count line still reads "client(s)"; the status-bar label was fixed **[DEFERRED 2026-12-29 - log wording]**
+270. Automation (T8): the log's own client-count line still reads "client(s)"; the status-bar label was fixed **[FIXED 2026-12-29 - "1 client" / "n clients", as the status bar]**
 271. Automation (T8): `viewer.state.slide.associatedImage` is always null; the viewport exposes no accessor and the state is unreachable from the UI **[ACCEPTED 2026-12-29 - documented in the protocol]**
 272. Python client (T12): a bare Windows executable name with a `.cmd`/`.bat` extension is searched as `name.exe` **[ACCEPTED 2026-12-29 - `--executable` with a path works]**
 273. Python client (T12): the `_launched` list's slice assignment is not thread-safe; at worst one crashed child goes unreaped **[ACCEPTED 2026-12-29 - one unreaped child]**
