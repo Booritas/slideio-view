@@ -2504,7 +2504,8 @@ void MainWindow::Impl::buildAutomation()
         spdlog::warn("Automation: connection refused: {}", elideMethodForLog(reason).toStdString());
     });
     QObject::connect(automation.get(), &app::AutomationServer::clientCountChanged, owner, [this](int count) {
-        spdlog::info("Automation: {} client(s) connected", count);
+        // Singular and plural spelled out, as the status-bar label does.
+        spdlog::info("Automation: {} {} connected", count, count == 1 ? "client" : "clients");
         statusBarManager->setAutomationClientCount(count);
     });
     QObject::connect(statusBarManager, &StatusBarManager::disconnectAutomationClientsRequested, automation.get(),
